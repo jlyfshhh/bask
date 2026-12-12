@@ -12,8 +12,9 @@ The rules, in order:
   1. No room temperature, no decision: the fan is left as it is.
   2. Below `reverse_below_f` the fan runs in reverse at speed 1 to push warm
      ceiling air down without a draft.
-  3. At or below `off_at_or_below_f` the fan is off.
-  4. Above that, one speed per `step_f` degrees, capped at 6.
+  3. From there up to one step above `off_at_or_below_f` the fan is off. With
+     the defaults (both 74°F) that is the band from 74 to just under 75°F.
+  4. Above that, forward at one speed per `step_f` degrees, capped at 6.
   5. While running, `hot_enclosures_bump` or more enclosures over their warm
      maximum add one speed (0 turns this rule off).
   6. Any enclosure under its minimum caps the speed at `cold_cap_speed`.
@@ -35,7 +36,7 @@ DEFAULTS = {
     "enabled": False,
     "off_at_or_below_f": 74.0,
     "step_f": 1.0,
-    "reverse_below_f": 70.0,
+    "reverse_below_f": 74.0,
     "hot_enclosures_bump": 3,
     "cold_cap_speed": 2,
     "night_cap_speed": 3,
@@ -220,9 +221,10 @@ class AutoState:
             value = raw.get(key)
             if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
                 out[key] = float(value)
-        reason = raw.get("last_reason")
-        if isinstance(reason, str):
-            out["last_reason"] = reason[:200]
+        for key in ("last_reason", "last_action"):
+            text = raw.get(key)
+            if isinstance(text, str):
+                out[key] = text[:200]
         return out
 
     def save(self, state: dict) -> None:

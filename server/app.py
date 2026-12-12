@@ -596,6 +596,25 @@ def _collect_climate(cfg: dict) -> tuple[list[dict], list[dict]]:
             events.append({"source": "humidifier", "series": hkey, "key": field,
                            "value": h.get(field)})
 
+    # The ceiling fan, so its effect on the room can be judged against the
+    # temperatures it was reacting to. Speed is what Bask last sent (the fan
+    # cannot report back). `control` says who was in charge, and `auto_action`
+    # records each automatic change with the reason it was made.
+    fan = ceiling_fan.public_status()
+    if fan.get("configured") and fan.get("online"):
+        samples.append({"source": "fan", "series": "ceiling-fan", "metric": "speed",
+                        "value": fan.get("speed"), "label": "Ceiling fan"})
+        for field in ("direction", "light"):
+            events.append({"source": "fan", "series": "ceiling-fan", "key": field,
+                           "value": fan.get(field)})
+        auto = _fan_auto_public(cfg) if "fan_auto" in cfg else {}
+        control = "manual" if not auto.get("enabled") else "auto" if auto.get("active") else "paused"
+        events.append({"source": "fan", "series": "ceiling-fan", "key": "control", "value": control})
+        action = fan_auto_state.load().get("last_action")
+        if action and auto.get("enabled"):
+            events.append({"source": "fan", "series": "ceiling-fan", "key": "auto_action",
+                           "value": action})
+
     # Which range set was in force. Derived from the clock today, but the
     # schedule is editable: without recording it, changing day_start_hour next
     # month silently rewrites whether last month's nights were ever in range.
@@ -2171,6 +2190,8 @@ def _fan_auto_tick(now: float | None = None) -> dict:
         for action, speed in result["commands"]:
             ceiling_fan.enqueue(action, speed)
         changes["last_change"] = now
+        speed_text = "off" if result["speed"] == 0 else f"speed {result['speed']} {result['direction']}"
+        changes["last_action"] = f"{speed_text}: {result['reason']}"
         log.info(f"fan auto: {result['commands']} ({result['reason']})")
     fan_auto_state.update(**changes)
     return result

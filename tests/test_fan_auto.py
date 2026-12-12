@@ -38,24 +38,28 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(target(78.0, step_f=2.0)[:2], (2, "forward"))
 
     def test_cold_room_runs_reverse_slowly(self):
-        self.assertEqual(target(69.9)[:2], (1, "reverse"))
-        self.assertEqual(target(70.0)[:2], (0, "forward"))
-        # Already in reverse: stays there until the room is clearly above 70.
-        self.assertEqual(target(70.3, speed=1, direction="reverse")[:2], (1, "reverse"))
-        self.assertEqual(target(70.6, speed=1, direction="reverse")[:2], (0, "forward"))
+        self.assertEqual(target(73.9)[:2], (1, "reverse"))
+        self.assertEqual(target(74.0)[:2], (0, "forward"))
+        # Already in reverse: stays there until the room is clearly above 74.
+        self.assertEqual(target(74.3, speed=1, direction="reverse")[:2], (1, "reverse"))
+        self.assertEqual(target(74.6, speed=1, direction="reverse")[:2], (0, "forward"))
+        # The older 70°F setting leaves an off band from 70 to 75.
+        self.assertEqual(target(72.0, reverse_below_f=70)[:2], (0, "forward"))
+        self.assertEqual(target(69.0, reverse_below_f=70)[:2], (1, "reverse"))
 
     def test_slowing_down_needs_the_hysteresis_margin(self):
         self.assertEqual(target(76.8, speed=3)[0], 3, "77.3 still reaches step 3")
         self.assertEqual(target(76.4, speed=3)[0], 2)
         self.assertEqual(target(74.6, speed=1)[0], 1)
         self.assertEqual(target(74.4, speed=1)[0], 0)
+        self.assertEqual(target(74.4, speed=1, reverse_below_f=70)[0], 0)
         self.assertEqual(target(78.2, speed=1)[0], 4, "speeding up is immediate")
 
     def test_enclosure_rules_and_night_cap(self):
         self.assertEqual(target(77.0, hot=2)[0], 3)
         self.assertEqual(target(77.0, hot=3)[0], 4)
         self.assertEqual(target(80.0, hot=5)[0], 6, "never above 6")
-        self.assertEqual(target(74.0, hot=9)[0], 0, "bump only while running")
+        self.assertEqual(target(74.0, hot=9)[0], 0, "bump only while running forward")
         self.assertEqual(target(77.0, hot=3, hot_enclosures_bump=0)[0], 3, "0 turns the bump off")
         self.assertEqual(target(79.0, cold=1)[0], 2)
         self.assertEqual(target(79.0, hot=3, cold=1)[0], 2, "a cold enclosure wins")
@@ -70,9 +74,9 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(d["commands"], [("speed", 3)])
         d = fan_auto.decide(RULES, 77.0, 0, 0, False, fan(1, "reverse"), {}, 1000)
         self.assertEqual(d["commands"], [("forward", None), ("speed", 3)])
-        d = fan_auto.decide(RULES, 72.0, 0, 0, False, fan(2), {}, 1000)
+        d = fan_auto.decide(RULES, 74.2, 0, 0, False, fan(2), {}, 1000)
         self.assertEqual(d["commands"], [("fan_off", None)])
-        d = fan_auto.decide(RULES, 72.0, 0, 0, False, fan(None, None), {}, 1000)
+        d = fan_auto.decide(RULES, 74.5, 0, 0, False, fan(None, None), {}, 1000)
         self.assertEqual(d["commands"], [("fan_off", None)], "unknown state is resolved")
         d = fan_auto.decide(RULES, 68.0, 0, 0, False, fan(0), {}, 1000)
         self.assertEqual(d["commands"], [("reverse", None), ("speed", 1)])
@@ -107,6 +111,8 @@ class RuleTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 fan_auto.validate(bad)
         self.assertEqual(fan_auto.validate({"night_cap_speed": 4}), {"night_cap_speed": 4})
+        with self.assertRaises(ValueError):
+            fan_auto.validate({"off_at_or_below_f": 72})  # would put reverse above off
         self.assertAlmostEqual(fan_auto.to_f(25, "C"), 77.0)
         self.assertIsNone(fan_auto.to_f(True, "F"))
 
@@ -206,6 +212,14 @@ class LoopTests(unittest.TestCase):
         self.assertTrue(app_module._fan_auto_tick()["act"])
         self.assertEqual(self.queued(), [{"action": "speed", "speed": 5}])
         self.assertTrue(c.get("/api/room-dashboard").json()["bask"]["fan"]["auto"])
+
+        # The climate log records the fan next to the temperatures.
+        samples, events = app_module._collect_climate(app_module.load_config())
+        self.assertIn({"source": "fan", "series": "ceiling-fan", "metric": "speed", "value": 3,
+                       "label": "Ceiling fan"}, samples)
+        keyed = {e["key"]: e["value"] for e in events if e["source"] == "fan"}
+        self.assertEqual(keyed["control"], "auto")
+        self.assertTrue(keyed["auto_action"].startswith("speed 5 forward: room 79.0"), keyed)
 
         # Export carries the rules; turning it off stops the loop.
         self.assertTrue(c.get("/api/config/export").json()["fan_auto"]["enabled"])
