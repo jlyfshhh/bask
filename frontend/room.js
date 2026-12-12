@@ -385,9 +385,33 @@ function buildMessages(data) {
   return messages;
 }
 
+// Read-only ceiling-fan chip. The fan cannot report back, so this is what Bask
+// last sent it; controls stay on the keeper-gated Bask dashboard.
+function fanStatusText(fan) {
+  if (!fan?.configured) return null;
+  if (!fan.online) return "🌀 Fan service offline";
+  const parts = [
+    fan.speed == null ? null : fan.speed === 0 ? "Fan off" : `Fan speed ${fan.speed}`,
+    fan.light == null ? null : fan.light ? "light on" : "light off",
+    fan.speed > 0 && fan.direction ? fan.direction : null,
+  ].filter(Boolean);
+  return `🌀 ${parts.length ? parts.join(" · ") : "Ceiling fan ready"}`;
+}
+
+function renderFan(fan) {
+  const el = $("#fan-status");
+  if (!el) return;
+  const text = fanStatusText(fan);
+  el.hidden = text == null;
+  if (text == null) return;
+  el.textContent = text;
+  el.className = `fan-status${fan.online ? "" : " offline"}`;
+}
+
 function render(data) {
   latest = data;
   renderBask(data.bask);
+  renderFan(data.bask?.fan);
   renderShed(data.shed);
   const messages = buildMessages(data);
   const tickerHtml = messages.map((message) => `<span>${escapeHtml(message)}</span>`).join("");
@@ -539,5 +563,5 @@ if (typeof document !== "undefined") {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { ageLabel, careSummaryState, dashboardState, buildMessages, kioskSettings, isNightHour };
+  module.exports = { ageLabel, careSummaryState, dashboardState, buildMessages, kioskSettings, isNightHour, fanStatusText };
 }

@@ -1231,6 +1231,19 @@ def _room_humidifier_status(status: Any) -> dict:
     }
 
 
+def _room_fan_status(status: Any) -> dict:
+    """Read-only fan summary for the wall display: no errors text, no counters."""
+    source = status if isinstance(status, dict) else {}
+    light, speed, direction = source.get("light"), source.get("speed"), source.get("direction")
+    return {
+        "configured": source.get("configured") is True,
+        "online": source.get("online") is True,
+        "light": light if isinstance(light, bool) else None,
+        "speed": speed if isinstance(speed, int) and not isinstance(speed, bool) and 0 <= speed <= 6 else None,
+        "direction": direction if direction in ("forward", "reverse") else None,
+    }
+
+
 def _room_shed_task(task: Any) -> dict | None:
     if not isinstance(task, dict):
         return None
@@ -1305,6 +1318,7 @@ def _room_dashboard_dto(bask_dashboard: Any, shed_display: Any,
             "counts": {key: _room_count(counts.get(key)) for key in _ROOM_COUNT_KEYS},
             "room_climate": _room_climate_status(bask.get("room_climate")),
             "humidifier": _room_humidifier_status(bask.get("humidifier")),
+            "fan": _room_fan_status(bask.get("fan")),
         },
         "shed": {
             "configured": shed.get("configured") is True,
