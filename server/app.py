@@ -2125,6 +2125,11 @@ FAN_MOTOR_ACTIONS = {"fan_off", "speed", "forward", "reverse"}
 def _fan_auto_inputs(cfg: dict) -> tuple[float | None, int, int, bool]:
     """(room °F, enclosures too warm, enclosures too cool, is night).
 
+    Only the cool side counts. The warm side sits under a heater its own
+    thermostat controls, so a basking spot that runs a little cold says nothing
+    about the room the fan can change, and capping the fan for it held a warm
+    room at speed 2. The cool side tracks the room air.
+
     Uses the same windowed in-range verdicts the dashboard shows, so one noisy
     reading cannot speed the fan up. Stale sensors count for nothing.
     """
@@ -2141,21 +2146,14 @@ def _fan_auto_inputs(cfg: dict) -> tuple[float | None, int, int, bool]:
         sp = species_by_id.get(enc.get("species_id"))
         if not sp:
             continue
-        wt_lo, wt_hi, ct_lo, ct_hi, _, _ = species_ranges(sp, is_day)
-        warm, cool = enc.get("warm"), enc.get("cool")
-
-        def live(reading):
-            return reading and not reading.get("stale") and reading.get("temp") is not None
-        warm_t = fan_auto.to_f(warm["temp"], unit) if live(warm) else None
-        cool_t = fan_auto.to_f(cool["temp"], unit) if live(cool) else None
-        if warm_t is not None and not enc["warm_temp_ok"] and wt_hi is not None \
-                and warm_t > fan_auto.to_f(wt_hi, unit):
+        _, _, ct_lo, ct_hi, _, _ = species_ranges(sp, is_day)
+        cool = enc.get("cool")
+        if not cool or cool.get("stale") or cool.get("temp") is None or enc["cool_temp_ok"]:
+            continue
+        cool_t = fan_auto.to_f(cool["temp"], unit)
+        if ct_hi is not None and cool_t > fan_auto.to_f(ct_hi, unit):
             hot += 1
-        too_cold = (warm_t is not None and not enc["warm_temp_ok"] and wt_lo is not None
-                    and warm_t < fan_auto.to_f(wt_lo, unit)) or \
-                   (cool_t is not None and not enc["cool_temp_ok"] and ct_lo is not None
-                    and cool_t < fan_auto.to_f(ct_lo, unit))
-        if too_cold:
+        elif ct_lo is not None and cool_t < fan_auto.to_f(ct_lo, unit):
             cold += 1
     return room_f, hot, cold, not is_day
 

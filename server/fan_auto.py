@@ -17,9 +17,10 @@ The rules, in order:
      always has some air movement. With the defaults (min_speed 1, both
      thresholds 74°F) the fan is never off: reverse at speed 1 below 75°F.
   4. Above that, forward at one speed per `step_f` degrees, capped at 6.
-  5. While running, `hot_enclosures_bump` or more enclosures over their warm
+  5. While running, `hot_enclosures_bump` or more enclosures over their cool-side
      maximum add one speed (0 turns this rule off).
-  6. Any enclosure under its minimum caps the speed at `cold_cap_speed`.
+  6. Any enclosure under its cool-side minimum caps the speed at `cold_cap_speed`.
+     Warm sides are ignored: their own heaters and thermostats control them.
   7. At night the speed is capped at `night_cap_speed`.
 A manual change pauses automation for `manual_pause_minutes`, and the fan is
 never changed more often than every `min_change_minutes`. The light is never

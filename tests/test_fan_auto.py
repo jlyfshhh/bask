@@ -178,6 +178,38 @@ class LoopTests(unittest.TestCase):
         rev = self.client.get("/api/config/revision").json()["revision"]
         return self.client.put("/api/fan/auto", json=body, headers={"X-Bask-Revision": str(rev)})
 
+    def test_only_cool_sides_count(self):
+        app_module = self.app_module
+        real_inputs = self.saved[2]
+        cfg = app_module.load_config()
+        cfg["settings"]["temp_unit"] = "F"
+        cfg["species"] = [{"id": "sp", "name": "Test", "warm_temp_min": 88, "warm_temp_max": 95,
+                           "cool_temp_min": 75, "cool_temp_max": 80}]
+
+        def enc(warm_t, warm_ok, cool_t, cool_ok, stale=False):
+            return {"species_id": "sp", "warm_temp_ok": warm_ok, "cool_temp_ok": cool_ok,
+                    "warm": {"temp": warm_t, "stale": False},
+                    "cool": {"temp": cool_t, "stale": stale}}
+        enclosures = [
+            enc(80, False, 77, True),    # cold basking spot only: ignored
+            enc(99, False, 77, True),    # hot basking spot only: ignored
+            enc(90, True, 72, False),    # cool side too cool
+            enc(90, True, 83, False),    # cool side too warm
+            enc(90, True, 60, False, stale=True),  # stale: ignored
+        ]
+        saved = (app_module._build_dashboard, app_module.cielo)
+
+        class Cielo:
+            def public_status(self):
+                return {"configured": True, "temperature": 79, "temp_unit": "F"}
+        try:
+            app_module._build_dashboard = lambda c: {"enclosures": enclosures}
+            app_module.cielo = Cielo()
+            room, hot, cold, _ = real_inputs(cfg)
+        finally:
+            app_module._build_dashboard, app_module.cielo = saved
+        self.assertEqual((room, hot, cold), (79.0, 1, 1))
+
     def test_flow(self):
         import time
         c, app_module = self.client, self.app_module
