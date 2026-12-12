@@ -70,6 +70,8 @@ jobs:
           echo "$sz" | grep -qE "^Ran ([1-9][0-9]*) tests" || { echo "No solar/ZIP tests ran"; exit 1; }
           ft=$(PYTHONPATH="$PWD:$PWD/scanner" python -m unittest tests.test_fan 2>&1); echo "$ft"
           echo "$ft" | grep -qE "^Ran ([1-9][0-9]*) tests" && echo "$ft" | grep -q "^OK" || { echo "Fan tests failed or did not run"; exit 1; }
+          fa=$(PYTHONPATH="$PWD:$PWD/scanner" python -m unittest tests.test_fan_auto 2>&1); echo "$fa"
+          echo "$fa" | grep -qE "^Ran ([1-9][0-9]*) tests" && echo "$fa" | grep -q "^OK" || { echo "Fan automation tests failed or did not run"; exit 1; }
           PYTHONPATH="$PWD:$PWD/scanner" python tests/test_container_boundary.py
           PYTHONPATH="$PWD:$PWD/scanner" python tests/test_climate_log.py
           PYTHONPATH="$PWD:$PWD/scanner" python tests/test_thermostat_units.py

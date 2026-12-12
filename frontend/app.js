@@ -389,6 +389,30 @@ function renderHumidifier(device) {
 // The wall switch or the old phone app can make it wrong until the next tap.
 let _fan = null;
 let _fanBusy = false;
+let _fanRules = null;
+
+// Automatic speed rules, in °F whatever the display unit (see server/fan_auto.py).
+const FAN_RULE_FIELDS = [
+  ["off_at_or_below_f", "Off at or below (°F)", 0.5],
+  ["step_f", "One speed per this many °F above that", 0.5],
+  ["reverse_below_f", "Reverse at speed 1 below (°F)", 0.5],
+  ["hot_enclosures_bump", "Add one speed when this many enclosures are too warm (0 = never)", 1],
+  ["cold_cap_speed", "Highest speed while any enclosure is too cool", 1],
+  ["night_cap_speed", "Highest speed at night", 1],
+  ["manual_pause_minutes", "Pause after a manual change (minutes)", 1],
+  ["min_change_minutes", "Minimum minutes between changes", 1],
+  ["hysteresis_f", "Slow down only after the room drops this far past a step (°F)", 0.1],
+  ["min_speed", "Always run at least this speed, in reverse when cool (0 = allow off)", 1],
+];
+
+function fanAutoText(auto) {
+  if (!auto?.enabled) return "Off. The fan only changes when you change it.";
+  if (auto.paused_until) {
+    const until = new Date(auto.paused_until * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    return `Paused after a manual change until ${until}.`;
+  }
+  return auto.reason ? `On: ${auto.reason}.` : "On. First check within a minute.";
+}
 
 function fanSummary(fan) {
   const light = fan.light == null ? "Light ?" : fan.light ? "Light on" : "Light off";
@@ -408,6 +432,7 @@ function renderFan(fan) {
   const state = !fan.online ? "Fan service offline" :
     fan.pairing ? "Pairing…" :
     fan.last_error ? "Last command failed" :
+    fan.auto?.active ? `Auto · ${fan.direction === "reverse" ? "reverse" : "forward"}` :
     fan.direction === "reverse" ? "Reverse" : fan.direction === "forward" ? "Forward" : "";
   el.innerHTML = `
     <span class="rc-label">Ceiling fan</span>
@@ -447,6 +472,15 @@ function renderFanSheet() {
       <button type="button" class="btn${on(fan.direction === "forward")}" aria-pressed="${fan.direction === "forward"}" onclick="fanSend('forward')"${dis}>Forward (summer)</button>
       <button type="button" class="btn${on(fan.direction === "reverse")}" aria-pressed="${fan.direction === "reverse"}" onclick="fanSend('reverse')"${dis}>Reverse (winter)</button>
     </div>
+    <h3 class="fan-h">Automatic speed</h3>
+    <div class="toggle-row">
+      <button type="button" class="btn${on(fan.auto?.enabled === true)}" aria-pressed="${fan.auto?.enabled === true}" onclick="fanAutoSave({ enabled: true })"${_fanBusy ? " disabled" : ""}>On</button>
+      <button type="button" class="btn${on(fan.auto?.enabled !== true)}" aria-pressed="${fan.auto?.enabled !== true}" onclick="fanAutoSave({ enabled: false })"${_fanBusy ? " disabled" : ""}>Off</button>
+    </div>
+    <div class="fan-auto-row">
+      <p class="fan-note" role="status">${esc(fanAutoText(fan.auto))}</p>
+      ${fan.auto?.paused_until ? `<button type="button" class="btn" onclick="fanAutoResume()"${_fanBusy ? " disabled" : ""}>Resume now</button>` : ""}
+    </div>
     <p class="fan-note${fan.last_error ? " fan-error" : ""}" role="status">${esc(note)}</p>
     <details class="fan-pair">
       <summary>Pair this Bask with the fan</summary>
@@ -456,9 +490,77 @@ function renderFanSheet() {
     </details>`;
 }
 
+function renderFanRules() {
+  const box = document.getElementById("fan-rules");
+  if (!box) return;
+  if (!_fanRules) { box.innerHTML = `<p class="sheet-sub">Loading…</p>`; return; }
+  const rows = FAN_RULE_FIELDS.map(([key, label, step]) => `
+    <label for="fan-rule-${key}">${esc(label)}</label>
+    <input id="fan-rule-${key}" type="number" inputmode="decimal" step="${step}" value="${esc(String(_fanRules[key]))}">`).join("");
+  box.innerHTML = `
+    <p class="sheet-sub">Room temperature comes from the mini-split. Speed changes are spaced out, and the light is never changed automatically.</p>
+    <div class="fan-rules-grid">${rows}</div>
+    <button type="button" class="btn primary" onclick="fanRulesSave()">Save rules</button>`;
+}
+
+async function loadFanRules() {
+  try {
+    _fanRules = (await api("GET", "/api/fan/auto")).rules;
+  } catch (e) {
+    _fanRules = null;
+  }
+  renderFanRules();
+}
+
 async function openFan() {
   renderFanSheet();
+  _fanRules = null;
+  renderFanRules();
   openDialog("fan");
+  loadFanRules();
+}
+
+async function fanAutoSave(values) {
+  if (_fanBusy) return false;
+  _fanBusy = true;
+  renderFanSheet();
+  try {
+    const result = await api("PUT", "/api/fan/auto", values);
+    _fanRules = result.rules;
+    if (_fan) _fan = { ..._fan, auto: { enabled: result.enabled, active: result.active,
+      paused_until: result.paused_until, reason: result.reason, last_checked: result.last_checked } };
+    return true;
+  } catch (e) {
+    showToast(e.message || "Could not save the fan settings");
+    return false;
+  } finally {
+    _fanBusy = false;
+    renderFan(_fan);
+    renderFanSheet();
+  }
+}
+
+async function fanRulesSave() {
+  const values = {};
+  for (const [key] of FAN_RULE_FIELDS) {
+    const raw = document.getElementById(`fan-rule-${key}`)?.value;
+    const n = Number(raw);
+    if (raw === "" || !Number.isFinite(n)) { showToast("Every rule needs a number"); return; }
+    values[key] = n;
+  }
+  if (await fanAutoSave(values)) { renderFanRules(); showToast("Fan rules saved"); }
+}
+
+async function fanAutoResume() {
+  if (_fanBusy) return;
+  try {
+    const auto = await api("POST", "/api/fan/auto/resume");
+    if (_fan) _fan = { ..._fan, auto };
+  } catch (e) {
+    showToast(e.message || "Could not resume automatic speed");
+  }
+  renderFan(_fan);
+  renderFanSheet();
 }
 
 function closeFan() {

@@ -23,6 +23,11 @@ assert.equal(f({ configured: true, online: true, speed: 0, light: false, directi
 assert.equal(f({ configured: true, online: true, speed: null, light: null, direction: null }),
   "🌀 Ceiling fan ready");
 
+assert.equal(f({ configured: true, online: true, speed: 2, light: true, direction: "forward", auto: true }),
+  "🌀 Auto fan speed 2 · light on · forward");
+assert.equal(f({ configured: true, online: true, speed: 0, light: false, direction: "forward", auto: true }),
+  "🌀 Auto fan off · light off");
+
 const html = fs.readFileSync(path.join(__dirname, "..", "frontend", "room.html"), "utf8");
 assert.match(html, /id="fan-status"[^>]*hidden/, "the chip must start hidden");
 console.log("room fan chip tests passed");

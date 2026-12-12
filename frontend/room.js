@@ -391,7 +391,7 @@ function fanStatusText(fan) {
   if (!fan?.configured) return null;
   if (!fan.online) return "🌀 Fan service offline";
   const parts = [
-    fan.speed == null ? null : fan.speed === 0 ? "Fan off" : `Fan speed ${fan.speed}`,
+    fan.speed == null ? null : `${fan.auto ? "Auto " : ""}${fan.speed === 0 ? (fan.auto ? "fan off" : "Fan off") : `${fan.auto ? "fan" : "Fan"} speed ${fan.speed}`}`,
     fan.light == null ? null : fan.light ? "light on" : "light off",
     fan.speed > 0 && fan.direction ? fan.direction : null,
   ].filter(Boolean);

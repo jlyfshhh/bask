@@ -37,6 +37,7 @@ from server import keeper
 from server.alerts import AlertStateStore
 from server.cielo import CieloMonitor
 from server.fan import FanBridge, FanQueueFull, FanUnavailable
+from server import fan_auto
 from server import us_zip
 from server.solar import is_daytime
 from server.keeper_throttle import KeeperUnlockThrottle, key_fingerprint, source_key
@@ -55,6 +56,8 @@ cielo = CieloMonitor(DATA_DIR / "cielo-secrets.json")
 humidifier = VeSyncHumidifierMonitor(
     DATA_DIR / "vesync-secrets.json", DATA_DIR / "vesync-token.json")
 ceiling_fan = FanBridge(DATA_DIR)
+fan_auto_state = fan_auto.AutoState(DATA_DIR)
+FAN_AUTO_INTERVAL = 60   # seconds between automatic fan-speed checks
 SHED_DISPLAY_URL = os.environ.get("SHED_DISPLAY_URL", "").strip()
 SHED_DISPLAY_TOKEN = os.environ.get("SHED_DISPLAY_TOKEN", "").strip()
 SHED_POLL = 15
@@ -114,6 +117,7 @@ def _normalise_config(cfg: dict) -> dict:
     cfg["ntfy"].setdefault("topic", "")
     cfg["ntfy"].setdefault("enabled", False)
     cfg.setdefault("keeper", {})                      # Head Keeper key, stored hashed
+    cfg["fan_auto"] = fan_auto.normalise(cfg.get("fan_auto"))  # automatic fan speed rules
     return cfg
 
 
@@ -592,6 +596,25 @@ def _collect_climate(cfg: dict) -> tuple[list[dict], list[dict]]:
             events.append({"source": "humidifier", "series": hkey, "key": field,
                            "value": h.get(field)})
 
+    # The ceiling fan, so its effect on the room can be judged against the
+    # temperatures it was reacting to. Speed is what Bask last sent (the fan
+    # cannot report back). `control` says who was in charge, and `auto_action`
+    # records each automatic change with the reason it was made.
+    fan = ceiling_fan.public_status()
+    if fan.get("configured") and fan.get("online"):
+        samples.append({"source": "fan", "series": "ceiling-fan", "metric": "speed",
+                        "value": fan.get("speed"), "label": "Ceiling fan"})
+        for field in ("direction", "light"):
+            events.append({"source": "fan", "series": "ceiling-fan", "key": field,
+                           "value": fan.get(field)})
+        auto = _fan_auto_public(cfg) if "fan_auto" in cfg else {}
+        control = "manual" if not auto.get("enabled") else "auto" if auto.get("active") else "paused"
+        events.append({"source": "fan", "series": "ceiling-fan", "key": "control", "value": control})
+        action = fan_auto_state.load().get("last_action")
+        if action and auto.get("enabled"):
+            events.append({"source": "fan", "series": "ceiling-fan", "key": "auto_action",
+                           "value": action})
+
     # Which range set was in force. Derived from the clock today, but the
     # schedule is editable: without recording it, changing day_start_hour next
     # month silently rewrites whether last month's nights were ever in range.
@@ -687,7 +710,9 @@ async def lifespan(app: FastAPI):
     notifier = asyncio.create_task(_notify_loop())
     shed_poller = asyncio.create_task(_shed_display_loop())
     climate_logger = asyncio.create_task(_climate_loop())
+    fan_automation = asyncio.create_task(_fan_auto_loop())
     yield
+    fan_automation.cancel()
     poller.cancel()
     cielo_poller.cancel()
     humidifier_poller.cancel()
@@ -1138,7 +1163,14 @@ def _build_dashboard(cfg):
             "thermostats": thermostats,
             "room_climate": cielo.public_status(),
             "humidifier": humidifier.public_status(),
-            "fan": ceiling_fan.public_status()}
+            "fan": _fan_with_auto(cfg)}
+
+
+def _fan_with_auto(cfg: dict) -> dict:
+    status = ceiling_fan.public_status()
+    if status.get("configured"):
+        status["auto"] = _fan_auto_public(cfg)
+    return status
 
 
 _ROOM_ENCLOSURE_STATUSES = {
@@ -1241,6 +1273,7 @@ def _room_fan_status(status: Any) -> dict:
         "light": light if isinstance(light, bool) else None,
         "speed": speed if isinstance(speed, int) and not isinstance(speed, bool) and 0 <= speed <= 6 else None,
         "direction": direction if direction in ("forward", "reverse") else None,
+        "auto": isinstance(source.get("auto"), dict) and source["auto"].get("active") is True,
     }
 
 
@@ -2071,7 +2104,146 @@ def fan_command(payload: FanCommand, _: None = Keeper):
         raise HTTPException(429, str(exc))
     except FanUnavailable as exc:
         raise HTTPException(503, str(exc))
-    return ceiling_fan.public_status()
+    cfg = load_config()
+    rules = cfg["fan_auto"]
+    if payload.action in FAN_MOTOR_ACTIONS and rules["enabled"] and rules["manual_pause_minutes"]:
+        # A keeper who just set the fan by hand meant it: automation steps
+        # back instead of undoing the change at the next check.
+        fan_auto_state.update(manual_until=time.time() + rules["manual_pause_minutes"] * 60)
+    return _fan_with_auto(cfg)
+
+
+# ── Automatic fan speed ──────────────────────────────────────────────────────
+# Rules live in config.json under "fan_auto" (see server/fan_auto.py). Off
+# until the keeper turns it on. The loop only ever queues the same commands a
+# keeper could, so the transmitter needs no changes and stays the only thing
+# holding the radio.
+
+FAN_MOTOR_ACTIONS = {"fan_off", "speed", "forward", "reverse"}
+
+
+def _fan_auto_inputs(cfg: dict) -> tuple[float | None, int, int, bool]:
+    """(room °F, enclosures too warm, enclosures too cool, is night).
+
+    Uses the same windowed in-range verdicts the dashboard shows, so one noisy
+    reading cannot speed the fan up. Stale sensors count for nothing.
+    """
+    climate = cielo.public_status()
+    room_f = None
+    if climate.get("configured") and not climate.get("stale") and not climate.get("error"):
+        room_f = fan_auto.to_f(climate.get("temperature"), climate.get("temp_unit"))
+    settings = cfg["settings"]
+    unit = settings["temp_unit"]
+    is_day = is_daytime(settings)
+    species_by_id = {sp["id"]: sp for sp in cfg["species"]}
+    hot = cold = 0
+    for enc in _build_dashboard(cfg)["enclosures"]:
+        sp = species_by_id.get(enc.get("species_id"))
+        if not sp:
+            continue
+        wt_lo, wt_hi, ct_lo, ct_hi, _, _ = species_ranges(sp, is_day)
+        warm, cool = enc.get("warm"), enc.get("cool")
+
+        def live(reading):
+            return reading and not reading.get("stale") and reading.get("temp") is not None
+        warm_t = fan_auto.to_f(warm["temp"], unit) if live(warm) else None
+        cool_t = fan_auto.to_f(cool["temp"], unit) if live(cool) else None
+        if warm_t is not None and not enc["warm_temp_ok"] and wt_hi is not None \
+                and warm_t > fan_auto.to_f(wt_hi, unit):
+            hot += 1
+        too_cold = (warm_t is not None and not enc["warm_temp_ok"] and wt_lo is not None
+                    and warm_t < fan_auto.to_f(wt_lo, unit)) or \
+                   (cool_t is not None and not enc["cool_temp_ok"] and ct_lo is not None
+                    and cool_t < fan_auto.to_f(ct_lo, unit))
+        if too_cold:
+            cold += 1
+    return room_f, hot, cold, not is_day
+
+
+def _fan_auto_public(cfg: dict, now: float | None = None) -> dict:
+    now = time.time() if now is None else now
+    rules = cfg["fan_auto"]
+    state = fan_auto_state.load()
+    paused_until = state.get("manual_until") or 0
+    paused = rules["enabled"] and paused_until > now
+    return {
+        "enabled": rules["enabled"],
+        "active": rules["enabled"] and not paused,
+        "paused_until": int(paused_until) if paused else None,
+        "reason": state.get("last_reason") if rules["enabled"] else None,
+        "last_checked": int(state["last_checked"]) if rules["enabled"] and state.get("last_checked") else None,
+    }
+
+
+def _fan_auto_tick(now: float | None = None) -> dict:
+    now = time.time() if now is None else now
+    cfg = load_config()
+    rules = cfg["fan_auto"]
+    if not rules["enabled"]:
+        return {"act": False, "reason": "automatic speed is off", "commands": []}
+    room_f, hot, cold, night = _fan_auto_inputs(cfg)
+    state = fan_auto_state.load()
+    result = fan_auto.decide(rules, room_f, hot, cold, night,
+                             ceiling_fan.public_status(now), state, now)
+    changes: dict = {"last_checked": now, "last_reason": result["reason"]}
+    if result["act"]:
+        for action, speed in result["commands"]:
+            ceiling_fan.enqueue(action, speed)
+        changes["last_change"] = now
+        speed_text = "off" if result["speed"] == 0 else f"speed {result['speed']} {result['direction']}"
+        changes["last_action"] = f"{speed_text}: {result['reason']}"
+        log.info(f"fan auto: {result['commands']} ({result['reason']})")
+    fan_auto_state.update(**changes)
+    return result
+
+
+async def _fan_auto_loop():
+    while True:
+        await asyncio.sleep(FAN_AUTO_INTERVAL)
+        try:
+            await asyncio.to_thread(_fan_auto_tick)
+        except (FanQueueFull, FanUnavailable) as e:
+            log.info(f"fan auto: waiting, {e}")
+        except Exception as e:
+            log.warning(f"fan auto check failed: {e}")
+
+
+@app.get("/api/fan/auto")
+def fan_auto_status():
+    cfg = load_config()
+    return {"rules": cfg["fan_auto"], **_fan_auto_public(cfg)}
+
+
+@app.put("/api/fan/auto")
+def update_fan_auto(payload: dict = Body(), _: None = Keeper, revision: int = ConfigWrite):
+    if len(json.dumps(payload)) > 2048:
+        raise HTTPException(413, "Too many settings")
+    try:
+        values = fan_auto.validate(payload)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+    def update(cfg: dict) -> dict:
+        merged = {**cfg["fan_auto"], **values}
+        try:
+            fan_auto.validate(merged)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+        cfg["fan_auto"] = merged
+        return dict(merged)
+
+    rules = mutate_config(revision, update)
+    if "enabled" in values:
+        # Turning automation on or off starts clean: no leftover pause, and the
+        # first check may act immediately.
+        fan_auto_state.update(manual_until=None, last_change=None, last_reason=None)
+    return {"rules": rules, **_fan_auto_public(load_config())}
+
+
+@app.post("/api/fan/auto/resume")
+def resume_fan_auto(_: None = Keeper):
+    fan_auto_state.update(manual_until=None, last_change=None)
+    return _fan_auto_public(load_config())
 
 
 # ── Phone alerts via ntfy (optional, opt-in) ────────────────────────────────
@@ -2414,6 +2586,8 @@ def _validate_import(data: dict) -> dict:
 
     if not (out["sensors"] or out["enclosures"] or out["species"]):
         raise ValueError("no recognizable Bask settings in this file")
+    if "fan_auto" in data:
+        out["fan_auto"] = fan_auto.normalise(data.get("fan_auto"))
     return out
 
 
@@ -2462,6 +2636,7 @@ def _portable_export(cfg: dict) -> dict:
             for t in cfg.get("thermostats", []) if isinstance(t, dict)
         ],
         "settings": cfg.get("settings", {}),
+        "fan_auto": cfg.get("fan_auto", {}),
     }
     # The ntfy server address is portable; the topic is the credential.
     ntfy = cfg.get("ntfy")

@@ -208,6 +208,15 @@ body {
 .fan-pair { margin-top: 18px; }
 .fan-pair summary { cursor: pointer; font-weight: 700; }
 .fan-pair .btn { margin-top: 10px; }
+.fan-auto-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+.fan-auto-row .fan-note { margin-top: 0; }
+.fan-rules-grid { display: grid; grid-template-columns: 1fr 96px; gap: 8px 12px; align-items: center; margin-top: 12px; }
+.fan-rules-grid label { font-size: 0.85rem; color: var(--muted); }
+.fan-rules-grid input {
+  width: 100%; min-height: 40px; padding: 0 10px; background: var(--bg);
+  border: 1px solid var(--border); border-radius: 10px; color: var(--text); font-size: 1rem;
+}
+.fan-rules-grid input:focus { outline: none; border-color: var(--accent); }
 .room-climate.outdoor {
   background: #1b2029; border-color: #38404c; cursor: default;
 }

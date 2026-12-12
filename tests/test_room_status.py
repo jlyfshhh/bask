@@ -110,7 +110,7 @@ def assert_room_payload_allowlist() -> None:
     assert set(dto) == {"generated_at", "bask", "shed"}
     assert set(dto["bask"]) == {"enclosures", "counts", "room_climate", "humidifier", "fan"}
     assert dto["bask"]["fan"] == {"configured": False, "online": False, "light": None,
-                                  "speed": None, "direction": None}
+                                  "speed": None, "direction": None, "auto": False}
     enclosure = dto["bask"]["enclosures"][0]
     assert set(enclosure) == {
         "name", "species_name", "status", "warm_temp_ok", "cool_temp_ok",
