@@ -31,6 +31,7 @@ RUN groupadd --gid "$APP_GID" bask \
 
 COPY --chown=${APP_UID}:${APP_GID} scanner ./scanner
 COPY --chown=${APP_UID}:${APP_GID} server ./server
+COPY --chown=${APP_UID}:${APP_GID} fan ./fan
 COPY --chown=${APP_UID}:${APP_GID} frontend ./frontend
 COPY --chown=${APP_UID}:${APP_GID} config.example.json .
 COPY --chown=${APP_UID}:${APP_GID} docker-entrypoint.sh .

@@ -39,6 +39,8 @@
             aria-label="Animal room climate" style="display:none"></button>
     <button id="room-humidifier" class="room-climate humidifier" onclick="openManage('thermostats')"
             aria-label="Animal room humidifier" style="display:none"></button>
+    <button id="room-fan" class="room-climate fan" onclick="openFan()"
+            aria-label="Ceiling fan controls" style="display:none"></button>
     <div id="room-outdoor" class="room-climate outdoor" aria-label="Outdoor conditions"
          style="display:none"></div>
     <div id="period" class="period-badge"></div>
@@ -86,6 +88,19 @@
         <section class="pane" id="pane-thermostats"></section>
         <section class="pane" id="pane-settings"></section>
       </div>
+    </div>
+  </div>
+
+  <!-- ── Ceiling fan controls (shown only when the fan service runs) ── -->
+  <div id="fan" class="sheet-overlay" role="dialog" aria-modal="true"
+       aria-labelledby="fan-title" aria-hidden="true" inert tabindex="-1"
+       onclick="if(event.target===this)closeFan()">
+    <div class="sheet fan-sheet">
+      <div class="sheet-head">
+        <h2 id="fan-title">Ceiling fan</h2>
+        <button type="button" class="btn" onclick="closeFan()">Done</button>
+      </div>
+      <div id="fan-body"></div>
     </div>
   </div>
 

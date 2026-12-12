@@ -39,6 +39,7 @@ account, or ongoing internet connection.
 - 🔋 **Battery + signal monitoring** — warns before a sensor dies or drops off.
 - 🌡️ **Herpstat thermostat monitoring** *(optional)* — add [Herpstat SpyderWeb](https://www.spyderrobotics.com/) thermostats by IP and see each output's live probe temp, setpoint, output %, and alarms in a compact strip. Hidden entirely until you add one.
 - ❄️ **Animal-room climate** *(optional)* — connect a Cielo Breez Max and see the room temperature, humidity, mini-split mode, and setpoint in a small dashboard-corner card.
+- 🌀 **Bluetooth ceiling fan** *(optional)* — light on/off, six fan speeds, and forward/reverse for FanLamp Pro–family fans (the kind sold with apps such as "Smart Fan Light Master"), straight from the Pi with no phone app or cloud.
 - 💧 **Animal-room humidifier** *(optional)* — connect a Levoit Classic 300S through VeSync and see live humidity, power, mode, target, mist level, and low-water status without giving Bask control of the device.
 - 📲 **Phone alerts** *(optional)* — get a notification on your phone when an enclosure goes out of range or a sensor drops off. Two-minute setup with the free [ntfy](https://ntfy.sh) app; the Pi only sends outbound, so nothing is exposed.
 - 📱 **Installs like an app** — add Bask to your phone or tablet's home screen and it launches fullscreen with its own icon, like a native app.
@@ -218,6 +219,18 @@ Bask shows current humidity, power, mode, target humidity, mist level, connectiv
 
 The account login and reusable token are stored in `vesync-secrets.json` and `vesync-token.json` inside Bask's private data directory with owner-only permissions. Both are excluded from Git, Docker build context, and portable Manage-page exports. The private `scripts/backup.sh` archive includes them so a full server restore can preserve the connection; protect that archive like any other credential backup.
 
+### Bluetooth ceiling fan (optional)
+
+Many inexpensive Bluetooth ceiling fans with a light (sold with phone apps such as "Smart Fan Light Master" or "FanLamp Pro") never connect to the phone at all: the app broadcasts a short scrambled Bluetooth advertisement and the fan obeys any remote it has been paired with. Bask can be that remote. The protocol work comes from the MIT-licensed [ha-ble-adv](https://github.com/NicoIIT/ha-ble-adv) project.
+
+1. Turn it on: `echo 'COMPOSE_PROFILES=fan' >> .env && docker compose up -d`. This starts the separate `bask-fan` container; nothing changes if you never do this.
+2. A **Ceiling fan** card appears in the dashboard header. Tap it, open **Pair this Bask with the fan**, tap **Start pairing**, then switch the fan off at the wall for 10 seconds and back on within a minute.
+3. Use the card for light, speed 1–6 or off, and direction.
+
+The fan never transmits, so the card shows what Bask last *sent*. The wall switch or the phone app can change the fan without Bask knowing. Operating the fan needs the Head Keeper key when one is set. Bask's remote identity lives in `fan-remote.json` (root-only, excluded from Git, the Docker build context and Manage-page exports, included in `scripts/backup.sh` so a restore keeps the pairing); anyone holding it could operate the fan.
+
+`bask-fan` is the one Bask service on the host network: Linux creates Bluetooth sockets only in the host's network namespace, and BlueZ's own advertising API is rejected by the Raspberry Pi's controller, so it issues raw HCI advertising commands. It listens on nothing, has no D-Bus, a read-only filesystem, and only `NET_RAW` and `DAC_OVERRIDE`. The network-facing web service still never touches Bluetooth; it drops requests into `/data/fan-queue/`.
+
 ## Phone alerts (optional)
 
 Bask can ping your phone when an enclosure goes out of range, loses signal, or recovers. It uses [ntfy](https://ntfy.sh), a free open-source notification service: Bask generates a private, random topic for your install, and the Pi **posts outbound only** — nothing on your network is exposed, and Bask still needs no account.
@@ -268,7 +281,7 @@ port off the internet:
 
 What Bask does on its side:
 
-- **No account, and no cloud unless you ask for one** — it never touches a Govee account. Bluetooth is receive-only: Bask listens to the advertisements your sensors already broadcast and never connects, pairs, or advertises itself. The optional Cielo, VeSync, and ntfy phone-alert integrations are the only parts that reach the internet. Their credentials or private topic stay in restrictive files inside the private data directory and are excluded from portable exports ([details](#levoit-classic-300s-room-humidifier-optional)). Your `config.json` (sensor IDs + enclosure names) is git-ignored.
+- **No account, and no cloud unless you ask for one** — it never touches a Govee account. Bluetooth is receive-only for sensors: Bask listens to the advertisements they already broadcast and never connects to or pairs with them. The only thing Bask ever transmits is fan commands, and only if you turn on the optional ceiling-fan service. The optional Cielo, VeSync, and ntfy phone-alert integrations are the only parts that reach the internet. Their credentials or private topic stay in restrictive files inside the private data directory and are excluded from portable exports ([details](#levoit-classic-300s-room-humidifier-optional)). Your `config.json` (sensor IDs + enclosure names) is git-ignored.
 - **Same-origin only** — the API sends no permissive CORS headers, so other websites can't read it or send it cross-origin writes.
 - **Concurrent-edit safe** — every settings change is an atomic, owner-only
   file replacement guarded by a process-wide lock. The web app carries Bask's
@@ -296,6 +309,10 @@ scanner/        BLE scanner — owns Bluetooth, writes readings.db
   db.py           shared SQLite layer
 server/
   app.py          FastAPI: JSON API, range evaluation, serves the frontend
+fan/              optional ceiling-fan transmitter (bask-fan container)
+  fanlamp.py      FanLamp Pro command encoder
+  hci.py          raw HCI legacy advertiser
+  fand.py         queue → broadcast loop
 frontend/         vanilla HTML/CSS/JS dashboard (+ favicon, keep-alive)
 config.example.json   copy to config.json
 Dockerfile        portable multi-architecture Bask container

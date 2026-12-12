@@ -108,7 +108,7 @@ backup_dir="$(resolve_path BASK_BACKUP_PATH "$backup_setting" true)"
 case "$data_dir/" in "$backup_dir/"*) echo "Bask data and backup paths cannot contain one another." >&2; exit 1 ;; esac
 case "$backup_dir/" in "$data_dir/"*) echo "Bask data and backup paths cannot contain one another." >&2; exit 1 ;; esac
 
-for name in config.json readings.db cielo-secrets.json vesync-secrets.json vesync-token.json alert-state.json; do
+for name in config.json readings.db cielo-secrets.json vesync-secrets.json vesync-token.json alert-state.json fan-remote.json; do
   [[ ! -L "$data_dir/$name" ]] || { echo "Refusing a symlinked Bask data file: $data_dir/$name" >&2; exit 1; }
 done
 [[ ! -L "$root/.env" ]] || { echo "Refusing a symlinked Bask environment file: $root/.env" >&2; exit 1; }
@@ -132,7 +132,7 @@ copy_private() {
   fi
 }
 
-for name in config.json cielo-secrets.json vesync-secrets.json vesync-token.json alert-state.json; do
+for name in config.json cielo-secrets.json vesync-secrets.json vesync-token.json alert-state.json fan-remote.json; do
   [[ ! -f "$data_dir/$name" ]] || copy_private "$data_dir/$name" "$work/$name"
 done
 [[ ! -f "$root/.env" ]] || copy_private "$root/.env" "$work/.env"

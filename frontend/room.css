@@ -66,6 +66,10 @@ h2 { margin-bottom: 0; font-size: clamp(25px, 2.75vh, 40px); letter-spacing: -.0
 
 .header-right { text-align: right; min-width: 300px; }
 #clock { display: block; font-size: clamp(40px, 5.3vh, 78px); font-weight: 750; letter-spacing: -.045em; line-height: .95; }
+.fan-status { margin: 12px 0 0; display: inline-block; padding: 6px 14px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--panel-2); color: var(--blue);
+  font-size: clamp(14px, 1.4vh, 21px); font-weight: 700; }
+.fan-status.offline { color: var(--muted); }
 #date { margin: 10px 0 0; color: var(--muted); font-size: clamp(16px, 1.6vh, 24px); }
 .connection { margin-bottom: 13px; color: var(--muted); font-size: clamp(14px, 1.3vh, 19px); font-weight: 700; text-transform: uppercase; letter-spacing: .12em; }
 .connection span { display: inline-block; width: 12px; height: 12px; margin-right: 9px; border-radius: 50%; background: var(--green); box-shadow: 0 0 18px var(--green); }
