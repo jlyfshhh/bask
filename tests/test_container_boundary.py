@@ -77,6 +77,23 @@ def main():
     # CAP_CHOWN alone cannot traverse or read a web-owned mode-0700 /data, so the
     # repair silently found nothing. CAP_DAC_READ_SEARCH is the minimal addition
     # (read/search bypass only, never the write bypass CAP_DAC_OVERRIDE grants).
+    # The optional ceiling-fan transmitter is the one service on the host
+    # network (Bluetooth sockets exist only in the initial namespace). Pin what
+    # compensates: opt-in profile, no ports, no D-Bus, read-only, and exactly
+    # the two capabilities it needs.
+    fan = services.get("bask-fan")
+    assert fan, "bask-fan service missing"
+    assert fan.get("profiles") == ["fan"], "the fan transmitter must stay opt-in"
+    assert fan.get("network_mode") == "host" and not fan.get("ports")
+    assert set(fan.get("cap_add", [])) == {"NET_RAW", "DAC_OVERRIDE"}
+    assert "ALL" in fan.get("cap_drop", [])
+    assert fan.get("read_only") is True
+    assert "no-new-privileges:true" in fan.get("security_opt", [])
+    assert fan.get("pids_limit") and fan.get("mem_limit")
+    assert all(dbus not in str(volume) for volume in fan.get("volumes", [])), \
+        "the fan transmitter must not reach host D-Bus"
+    assert fan.get("environment", {}).get("BASK_ROLE") == "fan"
+
     init_caps = set(init.get("cap_add", []))
     assert init_caps == {"CHOWN", "DAC_READ_SEARCH"}, \
         "init needs exactly CHOWN and DAC_READ_SEARCH to repair ownership under 0700 /data"

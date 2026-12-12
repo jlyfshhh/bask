@@ -30,13 +30,18 @@ case "$role" in
     echo "Bask BLE scanner starting"
     exec env PYTHONPATH=/app/scanner python /app/scanner/scanner.py
     ;;
+  fan)
+    # Optional ceiling-fan transmitter; see the bask-fan service in compose.yaml.
+    echo "Bask ceiling-fan transmitter starting"
+    exec python /app/fan/fand.py
+    ;;
   all)
     # Compatibility for direct `docker run` and older development overrides.
     # Production Compose sets one role per container so only the scanner sees
     # host D-Bus and the network-facing web process cannot reach Bluetooth.
     ;;
   *)
-    echo "Unknown BASK_ROLE '$role' (expected web, scanner, or all)" >&2
+    echo "Unknown BASK_ROLE '$role' (expected web, scanner, fan, or all)" >&2
     exit 64
     ;;
 esac

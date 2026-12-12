@@ -199,6 +199,15 @@ body {
 /* Outdoor keeps a cool cast for the same reason night does — it means
    "outside", not "attention" — but sits inside the warm palette's range
    rather than reaching for a signal blue. */
+.fan-sheet .fan-h { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.08em;
+  color: var(--muted); margin: 16px 0 8px; }
+.fan-sheet .fan-speeds .btn { padding: 0 6px; }
+.fan-sheet .btn[disabled] { opacity: 0.5; cursor: default; }
+.fan-note { font-size: 0.85rem; color: var(--muted); margin-top: 16px; }
+.fan-note.fan-error { color: var(--danger); }
+.fan-pair { margin-top: 18px; }
+.fan-pair summary { cursor: pointer; font-weight: 700; }
+.fan-pair .btn { margin-top: 10px; }
 .room-climate.outdoor {
   background: #1b2029; border-color: #38404c; cursor: default;
 }

@@ -10,6 +10,9 @@ cielo-secrets.json
 vesync-secrets.json
 vesync-token.json
 alert-state.json
+fan-remote.json
+fan-state.json
+fan-queue
 readings.db*
 *.bak-*
 __pycache__

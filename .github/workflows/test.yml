@@ -46,7 +46,7 @@ jobs:
         run: bash tests/apparmor-profile.sh
       - name: Python compile and data-path smoke test
         run: |
-          python -m py_compile server/*.py scanner/*.py
+          python -m py_compile server/*.py scanner/*.py fan/*.py
           PYTHONPATH="$PWD:$PWD/scanner" python tests/smoke.py
           PYTHONPATH="$PWD:$PWD/scanner" python tests/test_cielo.py
           PYTHONPATH="$PWD:$PWD/scanner" python tests/test_vesync.py
@@ -68,6 +68,8 @@ jobs:
           # the count so a future discovery break fails loudly.
           sz=$(PYTHONPATH="$PWD:$PWD/scanner" python -m unittest tests.test_solar tests.test_us_zip 2>&1); echo "$sz"
           echo "$sz" | grep -qE "^Ran ([1-9][0-9]*) tests" || { echo "No solar/ZIP tests ran"; exit 1; }
+          ft=$(PYTHONPATH="$PWD:$PWD/scanner" python -m unittest tests.test_fan 2>&1); echo "$ft"
+          echo "$ft" | grep -qE "^Ran ([1-9][0-9]*) tests" && echo "$ft" | grep -q "^OK" || { echo "Fan tests failed or did not run"; exit 1; }
           PYTHONPATH="$PWD:$PWD/scanner" python tests/test_container_boundary.py
           PYTHONPATH="$PWD:$PWD/scanner" python tests/test_climate_log.py
           PYTHONPATH="$PWD:$PWD/scanner" python tests/test_thermostat_units.py

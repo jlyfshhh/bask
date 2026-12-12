@@ -36,6 +36,7 @@ import db  # noqa: E402
 from server import keeper
 from server.alerts import AlertStateStore
 from server.cielo import CieloMonitor
+from server.fan import FanBridge, FanQueueFull, FanUnavailable
 from server import us_zip
 from server.solar import is_daytime
 from server.keeper_throttle import KeeperUnlockThrottle, key_fingerprint, source_key
@@ -53,6 +54,7 @@ keeper_unlock_throttle = KeeperUnlockThrottle()
 cielo = CieloMonitor(DATA_DIR / "cielo-secrets.json")
 humidifier = VeSyncHumidifierMonitor(
     DATA_DIR / "vesync-secrets.json", DATA_DIR / "vesync-token.json")
+ceiling_fan = FanBridge(DATA_DIR)
 SHED_DISPLAY_URL = os.environ.get("SHED_DISPLAY_URL", "").strip()
 SHED_DISPLAY_TOKEN = os.environ.get("SHED_DISPLAY_TOKEN", "").strip()
 SHED_POLL = 15
@@ -1135,7 +1137,8 @@ def _build_dashboard(cfg):
             "day_end_hour": cfg["settings"]["day_end_hour"],
             "thermostats": thermostats,
             "room_climate": cielo.public_status(),
-            "humidifier": humidifier.public_status()}
+            "humidifier": humidifier.public_status(),
+            "fan": ceiling_fan.public_status()}
 
 
 _ROOM_ENCLOSURE_STATUSES = {
@@ -2027,6 +2030,34 @@ async def select_vesync_device(payload: VeSyncDevicePayload, _: None = Keeper):
 async def disconnect_vesync(_: None = Keeper):
     await humidifier.clear()
     return {"ok": True}
+
+
+# ── Bluetooth ceiling fan (optional, FanLamp Pro family) ───────────────────
+# The web only queues requests; the separate `bask-fan` container (compose
+# profile "fan") owns the radio. Operating the fan is keeper-gated like every
+# other write, since it physically changes an animal room.
+
+class FanCommand(BaseModel):
+    action: Literal["light_on", "light_off", "fan_off", "speed", "forward", "reverse", "pair"]
+    speed: int | None = Field(default=None, ge=1, le=6)
+
+
+@app.get("/api/fan")
+def fan_status():
+    return ceiling_fan.public_status()
+
+
+@app.post("/api/fan", status_code=202)
+def fan_command(payload: FanCommand, _: None = Keeper):
+    try:
+        ceiling_fan.enqueue(payload.action, payload.speed)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except FanQueueFull as exc:
+        raise HTTPException(429, str(exc))
+    except FanUnavailable as exc:
+        raise HTTPException(503, str(exc))
+    return ceiling_fan.public_status()
 
 
 # ── Phone alerts via ntfy (optional, opt-in) ────────────────────────────────

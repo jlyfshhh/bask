@@ -255,7 +255,7 @@ document.addEventListener("keydown", event => {
   if (action === "close") {
     event.preventDefault();
     ({ detail: closeDetail, manage: closeManage, keeper: closeKeeper,
-       editor: closeEditor, pair: closePair })[top.id]?.();
+       editor: closeEditor, pair: closePair, fan: closeFan })[top.id]?.();
     return;
   }
   if (action === "dialog") {
@@ -294,6 +294,7 @@ async function refreshDashboard() {
     renderPeriod(data);
     renderRoomClimate(data.room_climate);
     renderHumidifier(data.humidifier);
+    renderFan(data.fan);
     renderOutdoor(data);
     renderThermostats(data);
     renderGrid(data);
@@ -381,6 +382,110 @@ function renderHumidifier(device) {
     <span class="rc-reading">${humidity}<small>${esc(level)}</small></span>
     <span class="rc-state">${esc(state)}</span>`;
   el.title = "Levoit room humidifier — tap to manage";
+}
+
+// ── Ceiling fan (Bluetooth, FanLamp Pro family) ─────────────────────────────
+// The fan never reports back, so everything shown is what Bask last *sent*.
+// The wall switch or the old phone app can make it wrong until the next tap.
+let _fan = null;
+let _fanBusy = false;
+
+function fanSummary(fan) {
+  const light = fan.light == null ? "Light ?" : fan.light ? "Light on" : "Light off";
+  const speed = fan.speed == null ? "Fan ?" : fan.speed === 0 ? "Fan off" : `Speed ${fan.speed}`;
+  return { light, speed };
+}
+
+function renderFan(fan) {
+  _fan = fan || null;
+  const el = document.getElementById("room-fan");
+  if (!el) return;
+  if (!fan?.configured) { el.style.display = "none"; return; }
+  el.style.display = "grid";
+  const problem = !fan.online || fan.last_error;
+  el.className = "room-climate fan" + (problem ? " unavailable" : "");
+  const { light, speed } = fanSummary(fan);
+  const state = !fan.online ? "Fan service offline" :
+    fan.pairing ? "Pairing…" :
+    fan.last_error ? "Last command failed" :
+    fan.direction === "reverse" ? "Reverse" : fan.direction === "forward" ? "Forward" : "";
+  el.innerHTML = `
+    <span class="rc-label">Ceiling fan</span>
+    <span class="rc-reading">${esc(speed)}<small>${esc(light)}</small></span>
+    <span class="rc-state">${esc(state)}</span>`;
+  el.title = "Ceiling fan — tap for controls";
+  if (document.getElementById("fan")?.classList.contains("open")) renderFanSheet();
+}
+
+function renderFanSheet() {
+  const body = document.getElementById("fan-body");
+  if (!body) return;
+  const fan = _fan;
+  if (!fan?.configured) { body.innerHTML = `<p class="sheet-sub">The fan service is not running.</p>`; return; }
+  const dis = _fanBusy || !fan.online || fan.pairing ? " disabled" : "";
+  const on = cond => (cond ? " on" : "");
+  const speeds = [1, 2, 3, 4, 5, 6].map(n =>
+    `<button type="button" class="btn${on(fan.speed === n)}" aria-pressed="${fan.speed === n}"
+       onclick="fanSend('speed', ${n})"${dis}>${n}</button>`).join("");
+  const note = !fan.online ? "The fan service has not checked in for over a minute."
+    : fan.pairing ? `Pairing for ${fan.pairing_seconds_left} more seconds. Turn the fan off at the wall switch for 10 seconds, then back on.`
+    : fan.last_error ? fan.last_error
+    : "Shows what Bask last sent. The wall switch or the phone app can change the fan without Bask knowing.";
+  body.innerHTML = `
+    <h3 class="fan-h">Light</h3>
+    <div class="toggle-row">
+      <button type="button" class="btn${on(fan.light === true)}" aria-pressed="${fan.light === true}" onclick="fanSend('light_on')"${dis}>On</button>
+      <button type="button" class="btn${on(fan.light === false)}" aria-pressed="${fan.light === false}" onclick="fanSend('light_off')"${dis}>Off</button>
+    </div>
+    <h3 class="fan-h">Fan speed</h3>
+    <div class="toggle-row fan-speeds">
+      <button type="button" class="btn${on(fan.speed === 0)}" aria-pressed="${fan.speed === 0}" onclick="fanSend('fan_off')"${dis}>Off</button>
+      ${speeds}
+    </div>
+    <h3 class="fan-h">Direction</h3>
+    <div class="toggle-row">
+      <button type="button" class="btn${on(fan.direction === "forward")}" aria-pressed="${fan.direction === "forward"}" onclick="fanSend('forward')"${dis}>Forward (summer)</button>
+      <button type="button" class="btn${on(fan.direction === "reverse")}" aria-pressed="${fan.direction === "reverse"}" onclick="fanSend('reverse')"${dis}>Reverse (winter)</button>
+    </div>
+    <p class="fan-note${fan.last_error ? " fan-error" : ""}" role="status">${esc(note)}</p>
+    <details class="fan-pair">
+      <summary>Pair this Bask with the fan</summary>
+      <p class="sheet-sub">Only needed once, or after the fan forgets its remotes. Tap Start pairing,
+        then switch the fan off at the wall for 10 seconds and back on within a minute.</p>
+      <button type="button" class="btn" onclick="fanSend('pair')"${dis}>Start pairing</button>
+    </details>`;
+}
+
+async function openFan() {
+  renderFanSheet();
+  openDialog("fan");
+}
+
+function closeFan() {
+  closeDialog("fan");
+}
+
+async function fanSend(action, speed) {
+  if (_fanBusy) return;
+  _fanBusy = true;
+  renderFanSheet();
+  try {
+    const body = action === "speed" ? { action, speed } : { action };
+    _fan = await api("POST", "/api/fan", body);
+    // A command takes about 2.5 s on air; poll until the queue drains.
+    for (let i = 0; i < 12 && (_fan?.pending || 0) > 0; i++) {
+      await new Promise(r => setTimeout(r, 500));
+      _fan = await api("GET", "/api/fan");
+    }
+    await new Promise(r => setTimeout(r, 2600));
+    _fan = await api("GET", "/api/fan");
+  } catch (e) {
+    showToast(e.message || "Could not reach the fan service");
+  } finally {
+    _fanBusy = false;
+    renderFan(_fan);
+    renderFanSheet();
+  }
 }
 
 function renderSummary(counts) {

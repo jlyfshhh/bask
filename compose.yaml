@@ -200,3 +200,51 @@ services:
       - /var/run/dbus/system_bus_socket:/var/run/dbus/system_bus_socket:ro
     healthcheck:
       disable: true
+
+  # Optional Bluetooth ceiling-fan transmitter (FanLamp Pro family fans, such as
+  # those sold with the "Smart Fan Light Master" / "FanLamp Pro" phone apps).
+  # Off unless you opt in, because it is the one service that must share the
+  # host's network namespace:
+  #   echo 'COMPOSE_PROFILES=fan' >> .env && docker compose up -d
+  #
+  # Why host networking: Linux only creates Bluetooth sockets in the host's
+  # initial network namespace, and BlueZ's own advertising API is rejected by
+  # the Pi's controller, so this sends four raw HCI LE advertising commands per
+  # fan command (fan/hci.py). It listens on nothing, publishes no port, has no
+  # D-Bus, and holds only CAP_NET_RAW (raw HCI commands) and CAP_DAC_OVERRIDE
+  # (root reading the web-owned /data queue). The web never touches Bluetooth:
+  # it writes requests into /data/fan-queue and reads /data/fan-state.json.
+  bask-fan:
+    image: ghcr.io/jlyfshhh/bask:${BASK_TAG:-v1.1.1}
+    container_name: bask-fan
+    profiles: ["fan"]
+    restart: unless-stopped
+    depends_on:
+      bask:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    user: "0:0"
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_RAW
+      - DAC_OVERRIDE
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    mem_limit: ${BASK_FAN_MEMORY_LIMIT:-96m}
+    network_mode: host
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=8m,mode=0700
+    environment:
+      BASK_DATA_DIR: /data
+      BASK_ROLE: fan
+    volumes:
+      - ${BASK_DATA_PATH:-./data}:/data
+    healthcheck:
+      disable: true
