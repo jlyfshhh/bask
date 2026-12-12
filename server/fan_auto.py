@@ -12,8 +12,10 @@ The rules, in order:
   1. No room temperature, no decision: the fan is left as it is.
   2. Below `reverse_below_f` the fan runs in reverse at speed 1 to push warm
      ceiling air down without a draft.
-  3. From there up to one step above `off_at_or_below_f` the fan is off. With
-     the defaults (both 74°F) that is the band from 74 to just under 75°F.
+  3. From there up to one step above `off_at_or_below_f` the fan is off, or,
+     when `min_speed` is above 0, runs in reverse at that speed so the room
+     always has some air movement. With the defaults (min_speed 1, both
+     thresholds 74°F) the fan is never off: reverse at speed 1 below 75°F.
   4. Above that, forward at one speed per `step_f` degrees, capped at 6.
   5. While running, `hot_enclosures_bump` or more enclosures over their warm
      maximum add one speed (0 turns this rule off).
@@ -43,6 +45,7 @@ DEFAULTS = {
     "manual_pause_minutes": 120,
     "min_change_minutes": 5,
     "hysteresis_f": 0.5,
+    "min_speed": 1,
 }
 
 # (low, high, integer?) for every numeric rule.
@@ -56,6 +59,7 @@ _LIMITS = {
     "manual_pause_minutes": (0, 24 * 60, True),
     "min_change_minutes": (0, 120, True),
     "hysteresis_f": (0.0, 5.0, False),
+    "min_speed": (0, MAX_SPEED, True),
 }
 
 
@@ -136,18 +140,21 @@ def target(rules: dict, room_f: float | None, hot: int, cold: int, night: bool,
         # Slowing down waits for the room to fall a margin past the step, so a
         # reading hovering on a boundary does not toggle the fan every check.
         level = min(current_speed, _level(room_f + hyst, rules))
+    floor_speed = rules.get("min_speed", 0)
     if level == 0:
+        if floor_speed:
+            return floor_speed, "reverse", f"room {room_f:.1f}°F, gentle circulation"
         return 0, "forward", f"room {room_f:.1f}°F, off at or below {rules['off_at_or_below_f']:g}°F"
 
     reason = f"room {room_f:.1f}°F"
     if rules["hot_enclosures_bump"] and hot >= rules["hot_enclosures_bump"] and level < MAX_SPEED:
         level += 1
         reason += f", {hot} enclosures too warm (+1)"
-    if cold and level > rules["cold_cap_speed"]:
-        level = rules["cold_cap_speed"]
+    if cold and level > max(rules["cold_cap_speed"], floor_speed):
+        level = max(rules["cold_cap_speed"], floor_speed)
         reason += f", {cold} enclosure{'s' if cold != 1 else ''} too cool (max {level})"
-    if night and level > rules["night_cap_speed"]:
-        level = rules["night_cap_speed"]
+    if night and level > max(rules["night_cap_speed"], floor_speed):
+        level = max(rules["night_cap_speed"], floor_speed)
         reason += f", night (max {level})"
     return level, "forward", reason
 

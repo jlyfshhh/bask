@@ -402,6 +402,7 @@ const FAN_RULE_FIELDS = [
   ["manual_pause_minutes", "Pause after a manual change (minutes)", 1],
   ["min_change_minutes", "Minimum minutes between changes", 1],
   ["hysteresis_f", "Slow down only after the room drops this far past a step (°F)", 0.1],
+  ["min_speed", "Always run at least this speed, in reverse when cool (0 = allow off)", 1],
 ];
 
 function fanAutoText(auto) {

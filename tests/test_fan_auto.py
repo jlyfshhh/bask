@@ -14,7 +14,9 @@ sys.path.insert(0, str(ROOT))
 
 from server import fan_auto  # noqa: E402
 
-RULES = {**fan_auto.DEFAULTS, "enabled": True}
+# Most rule tests pin min_speed to 0 so the off band is visible; the default
+# (always circulate) has its own test below.
+RULES = {**fan_auto.DEFAULTS, "enabled": True, "min_speed": 0}
 ONLINE = {"configured": True, "online": True, "pairing": False, "pending": 0}
 
 
@@ -46,6 +48,24 @@ class RuleTests(unittest.TestCase):
         # The older 70°F setting leaves an off band from 70 to 75.
         self.assertEqual(target(72.0, reverse_below_f=70)[:2], (0, "forward"))
         self.assertEqual(target(69.0, reverse_below_f=70)[:2], (1, "reverse"))
+
+    def test_default_always_circulates(self):
+        rules = {**fan_auto.DEFAULTS, "enabled": True}
+        self.assertEqual(rules["min_speed"], 1)
+        t = lambda room, **kw: fan_auto.target({**rules, **{k: v for k, v in kw.items() if k not in ("speed", "direction", "cold", "night")}},
+                                               room, 0, kw.get("cold", 0), kw.get("night", False),
+                                               kw.get("speed", 0), kw.get("direction", "forward"))
+        self.assertEqual(t(60.0)[:2], (1, "reverse"))
+        self.assertEqual(t(73.9)[:2], (1, "reverse"))
+        self.assertEqual(t(74.5)[:2], (1, "reverse"), "the old off band now circulates")
+        self.assertEqual(t(75.0)[:2], (1, "forward"))
+        self.assertEqual(t(78.0)[:2], (4, "forward"))
+        self.assertEqual(t(79.0, cold=1)[:2], (2, "forward"))
+        self.assertEqual(t(79.0, night=True)[:2], (3, "forward"))
+        self.assertEqual(t(79.0, cold_cap_speed=0, cold=1)[:2], (1, "forward"), "caps never go below the minimum")
+        d = fan_auto.decide(rules, 74.5, 0, 0, False, fan(0), {}, 1000)
+        self.assertEqual(d["commands"], [("reverse", None), ("speed", 1)])
+        self.assertIn("circulation", d["reason"])
 
     def test_slowing_down_needs_the_hysteresis_margin(self):
         self.assertEqual(target(76.8, speed=3)[0], 3, "77.3 still reaches step 3")
