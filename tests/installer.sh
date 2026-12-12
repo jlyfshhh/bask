@@ -39,6 +39,7 @@ case "$command" in
     case "$joined" in
       "compose version") exit 0 ;;
       *" config --quiet") [[ "${MOCK_FAIL:-}" != config ]] ;;
+      *" config --images") printf 'ghcr.io/jlyfshhh/bask:latest\n' ;;
       *" pull")
         if [[ "${REQUIRE_BACKUP_BEFORE_PULL:-false}" == true ]]; then
           find "$CURRENT_INSTALL/backups" -maxdepth 1 -type f -name 'bask-*.tar.gz' -print -quit | grep -q . || {
