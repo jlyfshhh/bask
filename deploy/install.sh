@@ -785,8 +785,11 @@ fi
 # remove the "keeper" block from config.json, run this installer again, and a
 # fresh key is minted and printed.
 keeper_key=""
-bask_tag="$(env_value BASK_TAG)"
-bask_image="ghcr.io/jlyfshhh/bask:${bask_tag:-latest}"
+# Ask Compose which image it just pulled instead of re-deriving it: the shipped
+# compose pins a release tag, so a separate ":latest" fallback here named an
+# image the install never downloaded.
+bask_image="$(candidate_compose config --images 2>/dev/null | grep -m1 '^ghcr.io/jlyfshhh/bask:' || true)"
+[[ -n "$bask_image" ]] || fail_with_rollback "Could not determine which Bask image Compose uses."
 docker image inspect "$bask_image" >/dev/null 2>&1 ||
   fail_with_rollback "The downloaded Bask image is unavailable for Head Keeper setup."
 if ! keeper_key="$(docker run --rm \
@@ -832,8 +835,6 @@ fi
 # Creating it here settles ownership before the race can happen, and mirrors how
 # config.json is already laid down as $run_user above.
 if [[ ! -e "$data_path/readings.db" ]]; then
-  bask_tag="$(env_value BASK_TAG)"
-  bask_image="ghcr.io/jlyfshhh/bask:${bask_tag:-latest}"
   docker image inspect "$bask_image" >/dev/null 2>&1 ||
     fail_with_rollback "The downloaded Bask image is unavailable to initialise the database."
   if ! docker run --rm \
