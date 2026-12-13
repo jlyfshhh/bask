@@ -141,7 +141,7 @@ def init_db() -> None:
 #    so a sample row carries an integer rather than a repeated MAC and metric
 #    name. Measured against this room's real shape — 27 sensors, 12 thermostat
 #    outputs, one mini-split, 93 series at a 60-second tick — that is 3.1 MB a
-#    day of raw, so the fortnight kept below is about 43 MB, and the hourly
+#    day of raw, so the year kept below is about 1.1 GB, and the hourly
 #    rollup that outlives it costs 64 KB a day, or roughly 24 MB a year.
 #
 # 2. Every temperature is stored in CELSIUS, whatever the instrument reported.
@@ -215,7 +215,7 @@ CLIMATE_SCHEMA = (
     """,
     # No secondary index on climate_samples. Its primary key already leads with
     # recorded_at, and every query against raw is a time-range scan — raw only
-    # ever covers the last fortnight, so "this one series over all time" is a
+    # covers the retention window, so "this one series over all time" is a
     # question for the rollup. Measured: the index was costing 3.7 MB a day to
     # serve nothing.
     "CREATE INDEX IF NOT EXISTS idx_climate_hourly_series ON climate_hourly(series_id, hour)",
@@ -223,12 +223,23 @@ CLIMATE_SCHEMA = (
 )
 
 # Raw samples are for reading a transition minute by minute; anything older than
-# this is answered from the hourly rollup, which is ~40x smaller.
-RAW_RETENTION_DAYS = 14
+# this is answered from the hourly rollup, which is ~40x smaller. A year by
+# default (~1.1 GB for a room this size) so minute-level history of past
+# equipment failures — a heat lamp that stopped warming its enclosure, say —
+# survives long enough to learn from. Override with BASK_RAW_RETENTION_DAYS
+# (minimum 2) on storage-constrained installs.
+def _raw_retention_days() -> int:
+    try:
+        return max(2, int(os.environ.get("BASK_RAW_RETENTION_DAYS", "365")))
+    except ValueError:
+        return 365
+
+
+RAW_RETENTION_DAYS = _raw_retention_days()
 
 # Rebuild the two most recently completed hours on every maintenance pass. This
-# accepts samples that arrive a little late without turning the 14-day raw
-# retention window into a 14-day rescan. The writer normally samples live on an
+# accepts samples that arrive a little late without turning the raw
+# retention window into a full rescan. The writer normally samples live on an
 # aligned clock, so two hours is deliberately generous while remaining bounded.
 CLIMATE_ROLLUP_LATE_HOURS = 2
 
@@ -523,7 +534,7 @@ def roll_up_climate(now: int | None = None) -> int:
         ).fetchone()
         if state is None:
             # One-time backfill/migration. Starting at the first retained row
-            # preserves existing installations that already have a fortnight
+            # preserves existing installations that already have weeks
             # of raw data when this state table first appears.
             first = conn.execute("SELECT MIN(recorded_at) FROM climate_samples").fetchone()[0]
             roll_from = current_hour if first is None else int(first) - (int(first) % 3600)

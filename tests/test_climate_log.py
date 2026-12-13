@@ -318,12 +318,13 @@ def test_lagging_watermark_after_outage_does_not_clobber_history(db) -> None:
     current_hour = now - (now % 3600)
     cutoff = now - db.RAW_RETENTION_DAYS * 86400
 
-    # The watermark sits ~40 days back, as it would after a long outage.
+    # The watermark sits well behind the retention edge, as it would after a
+    # long outage (or a restored backup), whatever the retention is set to.
     with db.get_conn() as conn:
         conn.execute(
             "INSERT INTO climate_rollup_state (singleton, through_hour) VALUES (1, ?) "
             "ON CONFLICT(singleton) DO UPDATE SET through_hour=excluded.through_hour",
-            (current_hour - 40 * 86400,))
+            (current_hour - (db.RAW_RETENTION_DAYS + 26) * 86400,))
 
     # An out-of-retention hour that already has its complete durable aggregate,
     # plus a single stray sample that lingered in it past retention.

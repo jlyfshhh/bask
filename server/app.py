@@ -1896,8 +1896,7 @@ def climate_history(hours: int = 24, resolution: str = "auto",
         raise HTTPException(400, "resolution must be auto, raw or hourly")
     # Raw is one row per minute per metric. Long-range queries should use the
     # hourly rollup; allowing an explicit 400-day raw request would make a LAN
-    # client ask the server to build a needlessly huge response even though raw
-    # data is retained for only a fortnight.
+    # client ask the server to build a needlessly huge response.
     if resolution == "raw" and hours > 48:
         raise HTTPException(400, "raw resolution is limited to 48 hours; use hourly or auto")
     end = int(time.time())
