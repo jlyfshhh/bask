@@ -23,6 +23,8 @@ from typing import Any, Callable, Iterable
 STATE_VERSION = 1
 MAX_ENCLOSURES = 500
 MAX_TEXT = 500
+# Bodies explain every problem in an enclosure. ntfy itself accepts 4096 bytes.
+MAX_BODY = 1500
 DEBOUNCE_SECONDS = 120
 RETRY_BASE_SECONDS = 60
 RETRY_MAX_SECONDS = 3600
@@ -52,8 +54,8 @@ def _group(status: Any) -> str:
     return "neutral"
 
 
-def _text(value: Any, fallback: str = "") -> str:
-    return value[:MAX_TEXT] if isinstance(value, str) else fallback
+def _text(value: Any, fallback: str = "", limit: int = MAX_TEXT) -> str:
+    return value[:limit] if isinstance(value, str) else fallback
 
 
 def _observation(value: Any) -> dict[str, Any] | None:
@@ -67,13 +69,13 @@ def _observation(value: Any) -> dict[str, Any] | None:
         "group": _group(value.get("status")),
         "alert": {
             "title": _text(value.get("alert_title"), "Bask alert"),
-            "body": _text(value.get("alert_body"), "Enclosure needs attention"),
+            "body": _text(value.get("alert_body"), "Enclosure needs attention", MAX_BODY),
             "tags": _text(value.get("alert_tags"), "warning"),
             "priority": _text(value.get("alert_priority"), "high"),
         },
         "recovery": {
             "title": _text(value.get("recovery_title"), "Bask"),
-            "body": _text(value.get("recovery_body"), "Enclosure is back to normal"),
+            "body": _text(value.get("recovery_body"), "Enclosure is back to normal", MAX_BODY),
             "tags": _text(value.get("recovery_tags"), "white_check_mark"),
             "priority": _text(value.get("recovery_priority"), ""),
         },
@@ -326,7 +328,7 @@ def _normalise_loaded(raw: Any) -> dict[str, Any]:
                     "target": target,
                     "kind": "alert" if target == "bad" else "recovery",
                     "title": _text(pending.get("title"), "Bask"),
-                    "body": _text(pending.get("body"), "Enclosure status changed"),
+                    "body": _text(pending.get("body"), "Enclosure status changed", MAX_BODY),
                     "tags": _text(pending.get("tags")),
                     "priority": _text(pending.get("priority")),
                     "created_at": created,

@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field, field_validator
 sys.path.insert(0, str(Path(__file__).parent.parent / "scanner"))
 import db  # noqa: E402
 from server import keeper
+from server import alert_text
 from server.alerts import AlertStateStore
 from server.cielo import CieloMonitor
 from server.fan import FanBridge, FanQueueFull, FanUnavailable
@@ -1059,9 +1060,20 @@ def analyze_enclosure(enc_cfg, readings_by_mac, sensor_defs, unit, stale_cutoff,
     humidity_out_fraction, humidity_samples = 0.0, 0
     warm_out_fraction = cool_out_fraction = 0.0
     has_ranges = False
+    issues: list[dict] = []
+    targets: dict[str, tuple] = {}
+
+    def note_issue(metric, window, sensor, value, judged, low, high, to_window):
+        issues.append({
+            "metric": metric, "value": value, "low": low, "high": high,
+            **window.describe((sensor.get("mac") or "").upper(), judged,
+                              to_window(low), to_window(high), time.time()),
+        })
+
     if sp:
         wt_lo, wt_hi, ct_lo, ct_hi, hm_lo, hm_hi = species_ranges(sp, is_day)
         has_ranges = any(v is not None for v in [wt_lo, wt_hi, ct_lo, ct_hi, hm_lo, hm_hi])
+        targets = {"warm": (wt_lo, wt_hi), "cool": (ct_lo, ct_hi), "humidity": (hm_lo, hm_hi)}
         _now = time.time()
         if warm and not warm["stale"] and warm["temp"] is not None:
             # The window stores Celsius as the scanner reports it, while the
@@ -1072,17 +1084,23 @@ def analyze_enclosure(enc_cfg, readings_by_mac, sensor_defs, unit, stale_cutoff,
                 _to_c(wt_lo, unit), _to_c(wt_hi, unit), _now)
             if not warm_temp_ok:
                 violations += 1
+                note_issue("warm", _temp_window, warm, warm["temp"], _to_c(warm["temp"], unit),
+                           wt_lo, wt_hi, lambda v: _to_c(v, unit))
         if cool and not cool["stale"] and cool["temp"] is not None:
             cool_temp_ok, cool_out_fraction, _n = _temp_window.evaluate(
                 (cool.get("mac") or "").upper(), _to_c(cool["temp"], unit),
                 _to_c(ct_lo, unit), _to_c(ct_hi, unit), _now)
             if not cool_temp_ok:
                 violations += 1
+                note_issue("cool", _temp_window, cool, cool["temp"], _to_c(cool["temp"], unit),
+                           ct_lo, ct_hi, lambda v: _to_c(v, unit))
         if cool and not cool["stale"] and cool["humidity"] is not None:
             humidity_ok, humidity_out_fraction, humidity_samples = _humidity_window.evaluate(
                 (cool.get("mac") or "").upper(), cool["humidity"], hm_lo, hm_hi, time.time())
             if not humidity_ok:
                 violations += 1
+                note_issue("humidity", _humidity_window, cool, cool["humidity"], cool["humidity"],
+                           hm_lo, hm_hi, lambda v: v)
 
     any_stale = any(s["stale"] for s in sensors)
     any_data = any(s["temp"] is not None for s in sensors)
@@ -1111,6 +1129,7 @@ def analyze_enclosure(enc_cfg, readings_by_mac, sensor_defs, unit, stale_cutoff,
         "warm_out_fraction": round(warm_out_fraction, 3),
         "cool_out_fraction": round(cool_out_fraction, 3),
         "humidity_window_samples": humidity_samples,
+        "issues": issues, "targets": targets,
         "low_battery": low_battery,
         "age_seconds": max(ages) if ages else None,
         "warm": warm, "cool": cool, "sensors": sensors,
@@ -2269,7 +2288,7 @@ def _subscribe_url(cfg) -> str:
 
 
 def _ntfy_publish(cfg, title: str, body: str, tags: str = "", priority: str = "") -> None:
-    headers = {"Title": title}          # ASCII only — emoji is sent via Tags
+    headers = {"Title": alert_text.header_value(title)}   # emoji is sent via Tags
     if tags:
         headers["Tags"] = tags
     if priority:
@@ -2285,33 +2304,51 @@ NOTIFY_POLL = 60
 MAX_DELIVERIES_PER_CYCLE = 5
 
 
-def _alert_text(e: dict) -> str:
-    if e["status"] == "stale":
-        return f"{e['name']}: no sensor signal"
-    issues = []
-    if e.get("warm_temp_ok") is False:
-        issues.append("warm temp")
-    if e.get("cool_temp_ok") is False:
-        issues.append("cool temp")
-    if e.get("humidity_ok") is False:
-        issues.append("humidity")
-    return f"{e['name']}: " + (" + ".join(issues) or "out of range")
+def _period_seconds(settings: dict, now: float | None = None) -> int | None:
+    """Seconds since the day or night targets took over, to 5 minutes; None if long ago."""
+    moment = datetime.datetime.fromtimestamp(now or time.time()).astimezone()
+    current = is_daytime(settings, moment)
+    for minutes in range(5, alert_text.SETTLING_SECONDS // 60 + 5, 5):
+        if is_daytime(settings, moment - datetime.timedelta(minutes=minutes)) != current:
+            return minutes * 60
+    return None
 
 
-def _alert_observations(enclosures: list[dict]) -> list[dict]:
+def _alert_context(cfg: dict, dashboard: dict) -> dict:
+    """What the alert text may cite besides the enclosure's own sensors."""
+    unit = dashboard["temp_unit"]
+    climate = dashboard.get("room_climate") or {}
+    room = None
+    if climate.get("configured") and climate.get("online") and not climate.get("stale"):
+        room = _convert_temp(climate.get("temperature"), climate.get("temp_unit"), unit)
+    return {
+        "temp_unit": unit,
+        "period": dashboard["period"],
+        "period_seconds": _period_seconds(cfg["settings"]),
+        "room_temp": room,
+        "thermostats": dashboard.get("thermostats") or [],
+    }
+
+
+def _alert_observations(enclosures: list[dict], context: dict) -> list[dict]:
     """Project dashboard data down to the durable delivery state machine."""
-    return [{
-        "id": e["id"],
-        "status": e["status"],
-        "alert_title": "Bask alert",
-        "alert_body": _alert_text(e),
-        "alert_tags": "warning",
-        "alert_priority": "high",
-        "recovery_title": "Bask",
-        "recovery_body": f"{e['name']} is back to normal",
-        "recovery_tags": "white_check_mark",
-        "recovery_priority": "",
-    } for e in enclosures]
+    out = []
+    for e in enclosures:
+        title, body = alert_text.alert(e, context)
+        recovery_title, recovery_body = alert_text.recovery(e, context)
+        out.append({
+            "id": e["id"],
+            "status": e["status"],
+            "alert_title": title,
+            "alert_body": body,
+            "alert_tags": "warning",
+            "alert_priority": "high",
+            "recovery_title": recovery_title,
+            "recovery_body": recovery_body,
+            "recovery_tags": "white_check_mark",
+            "recovery_priority": "",
+        })
+    return out
 
 
 async def _notify_loop():
@@ -2324,11 +2361,15 @@ async def _notify_loop():
         try:
             cfg = load_config()
             enabled = bool(cfg["ntfy"].get("enabled") and cfg["ntfy"].get("topic"))
-            enclosures = _build_dashboard(cfg)["enclosures"] if enabled else []
+            observations = []
+            if enabled:
+                snapshot = _build_dashboard(cfg)
+                observations = _alert_observations(
+                    snapshot["enclosures"], _alert_context(cfg, snapshot))
             now = time.time()
             await asyncio.to_thread(
                 alert_delivery.observe,
-                _alert_observations(enclosures),
+                observations,
                 enabled=enabled,
                 now=now,
             )
