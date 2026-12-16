@@ -97,6 +97,34 @@ class RangeWindow:
         fraction = out / len(values)
         return fraction <= MAX_OUT_OF_RANGE, fraction, len(values)
 
+    def describe(self, mac: str, latest: float, low, high, now: float) -> dict:
+        """Describe an out-of-range verdict for the person reading the alert.
+
+        ``out_seconds`` is the unbroken run up to now, or None before anything
+        has been recorded. ``at_least`` marks a run that reaches the oldest
+        sample held, whose true start Bask cannot know. Read-only: it never
+        changes what ``evaluate`` will decide.
+        """
+        cutoff = now - self._window
+        samples = [(at, v) for at, v in self._by_mac.get(mac, ()) if at >= cutoff]
+        bad = [v for _at, v in samples if not _in_range(v, low, high)]
+        out_now = not _in_range(latest, low, high)
+        judged = latest if out_now or not bad else bad[-1]
+        started = None
+        for at, value in reversed(samples):
+            if _in_range(value, low, high):
+                break
+            started = at
+        span = now - samples[0][0] if samples else 0
+        return {
+            "direction": "low" if low is not None and judged < low else "high",
+            "out_now": out_now,
+            "out_seconds": now - started if out_now and started is not None else None,
+            "at_least": started is not None and started == samples[0][0],
+            "window_out_seconds": span * len(bad) / len(samples) if samples else 0,
+            "window_seconds": span,
+        }
+
 
 def _in_range(value, low, high) -> bool:
     if low is not None and value < low:
