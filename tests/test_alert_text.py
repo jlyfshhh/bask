@@ -118,6 +118,18 @@ def test_day_change_is_offered_only_in_the_direction_it_explains():
     assert at(8, 10) == 900 and at(20, 2) == 300 and at(12, 0) is None
 
 
+def test_only_routine_settling_is_held_back():
+    night = {**CONTEXT, "period": "night", "period_seconds": 300}
+    hot, cold = enclosure(warm=95), enclosure(warm=76)
+    off, on = heater(output_pct=0), heater(output_pct=100)
+    assert alert_text.settling(hot, {**night, "thermostats": off}) == ["warm:high"]
+    assert alert_text.settling(hot, {**night, "thermostats": on}) == []
+    assert alert_text.settling(cold, night) == []
+    assert alert_text.settling(cold, {**CONTEXT, "period_seconds": 300, "thermostats": on}) == ["warm:low"]
+    assert alert_text.settling(cold, {**CONTEXT, "period_seconds": 300, "thermostats": off}) == []
+    assert alert_text.settling(hot, CONTEXT) == []
+
+
 def test_lost_signal_names_the_sensor():
     title, body = alert_text.alert(enclosure(warm_age=900, battery=8), CONTEXT)
     assert title == "Spot: no sensor signal"

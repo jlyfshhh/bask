@@ -2338,7 +2338,10 @@ def _alert_observations(enclosures: list[dict], context: dict) -> list[dict]:
         recovery_title, recovery_body = alert_text.recovery(e, context)
         out.append({
             "id": e["id"],
+            "name": e["name"],
             "status": e["status"],
+            "problems": alert_text.problems(e),
+            "settling": alert_text.settling(e, context),
             "alert_title": title,
             "alert_body": body,
             "alert_tags": "warning",

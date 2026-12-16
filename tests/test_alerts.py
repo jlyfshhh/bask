@@ -18,6 +18,7 @@ from server.alerts import (  # noqa: E402
     AlertStateStore,
     delivery_failed,
     delivery_status,
+    delivery_succeeded,
     initial_state,
     next_due,
     observe,
@@ -220,11 +221,79 @@ def test_keeper_only_status_and_sanitized_failure() -> None:
 
 
 def main() -> None:
+    test_second_problem_in_an_alerting_enclosure()
+    test_settling_delays_a_second_problem_but_never_drops_it()
+    test_second_problem_retries_persists_and_upgrades_quietly()
     test_debounce_flapping_and_retry()
     test_failed_warning_is_cancelled_when_enclosure_recovers()
     test_restart_recovery_disable_and_bounds()
     test_keeper_only_status_and_sanitized_failure()
     print("Durable phone-alert tests passed.")
+
+
+def test_second_problem_in_an_alerting_enclosure() -> None:
+    def seen(state, now, *keys):
+        row = {**item("one", "warning" if keys else "ok"), "name": "Spot",
+               "problems": {k: f"{k} phrase" for k in keys}}
+        state = observe(state, [row], enabled=True, now=now)
+        event = next_due(state, now=now)
+        if event:
+            state = delivery_succeeded(state, event["id"], now=now)
+        return state, event and event["title"]
+
+    state, sent = seen(initial_state(), 0)
+    log = []
+    plan = {0: ["dry"], 600: ["dry", "cold"], 1200: ["dry"], 1500: ["dry", "cold"],
+            2400: ["dry"], 4800: ["dry", "cold"], 6000: []}
+    keys = []
+    for now in range(60, 6600, 60):
+        keys = plan.get(now, plan[0] if now == 60 else keys)
+        state, sent = seen(state, now, *keys)
+        if sent:
+            log.append((now, sent))
+    # A 5-minute gap is not news; returning after 40 minutes is.
+    assert log == [(180, "Bask alert"), (720, "Spot: now also cold phrase"),
+                   (4920, "Spot: now also cold phrase"), (6120, "Bask")], log
+    assert state["enclosures"]["one"]["problems"] == {}
+
+
+def test_settling_delays_a_second_problem_but_never_drops_it() -> None:
+    def row(settling):
+        return [{**item("one", "warning"), "name": "Spot", "settling": settling,
+                 "problems": {"dry": "dry", "hot": "hot"} if settling is not None else {"dry": "dry"}}]
+    state = observe(initial_state(), row(None), enabled=True, now=0)
+    for now in (60, 600, 5000):
+        state = observe(state, row(["hot"]), enabled=True, now=now)
+        assert next_due(state, now=now) is None
+    state = observe(state, row([]), enabled=True, now=5460)
+    assert next_due(state, now=5460)["title"] == "Spot: now also hot"
+
+
+def test_second_problem_retries_persists_and_upgrades_quietly() -> None:
+    def row(*keys):
+        return [{**item("one", "warning"), "name": "Spot", "problems": {k: k for k in keys}}]
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "alert-state.json"
+        # A file written before problems were tracked, already in alert.
+        path.write_text(json.dumps({"version": 1, "active": True, "sequence": 4, "enclosures": {
+            "one": {"baseline": "bad", "last_seen": "bad", "last_seen_since": 0, "pending": None}}}))
+        store = AlertStateStore(path, clock=lambda: 0)
+        for now in (1000, 2000):
+            store.observe(row("dry", "hot"), enabled=True, now=now)
+            assert store.next_due(now=now) is None
+        for now in (3000, 3120):
+            store.observe(row("dry", "hot", "cold"), enabled=True, now=now)
+        event = store.next_due(now=3120)
+        assert event["title"] == "Spot: now also cold"
+        store.failed(event["id"], now=3120)
+        store = AlertStateStore(path, clock=lambda: 3180)
+        store.observe(row("dry", "hot", "cold"), enabled=True, now=3180)
+        assert store.next_due(now=3180)["id"] == event["id"]
+        store.succeeded(event["id"], now=3180)
+        before = path.stat().st_mtime_ns
+        store.observe(row("dry", "hot", "cold"), enabled=True, now=3240)
+        assert store.next_due(now=3240) is None
+        assert path.stat().st_mtime_ns == before, "a steady problem must not rewrite the file"
 
 
 if __name__ == "__main__":
