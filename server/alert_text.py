@@ -222,6 +222,34 @@ def alert(e: dict, context: dict) -> tuple[str, str]:
     return _plain(f"{e['name']}: " + (", ".join(parts) or "out of range")), "\n".join(lines)
 
 
+def problems(e: dict) -> dict[str, str]:
+    """{stable key: phrase} for each thing wrong, so a new one can be announced."""
+    out = {f"{i['metric']}:{i['direction']}": _problem(i) for i in e.get("issues") or []}
+    for s in e.get("sensors", []):
+        if s.get("stale"):
+            out[f"signal:{s.get('mac')}"] = f"no signal from {(s.get('position') or 'a').lower()} sensor"
+    return out
+
+
+def settling(e: dict, context: dict) -> list[str]:
+    """Problem keys that a recent day/night change explains by itself.
+
+    Used only to delay a "now also" ping until the settling time is over. A
+    heater that contradicts the explanation (running at night, idle by day)
+    means the problem is not routine and is never held back.
+    """
+    changed = context.get("period_seconds")
+    if changed is None or changed >= SETTLING_SECONDS:
+        return []
+    heater = _heater(e, context.get("thermostats") or []) or {}
+    pct, day = heater.get("output_pct"), context["period"] == "day"
+    routine = not heater.get("error") and (
+        pct is None or (pct > HEATER_IDLE_PCT if day else pct <= HEATER_IDLE_PCT))
+    return [f"{i['metric']}:{i['direction']}" for i in e.get("issues") or []
+            if i["metric"] == "humidity"
+            or (routine and i["direction"] == ("low" if day else "high"))]
+
+
 def recovery(e: dict, context: dict) -> tuple[str, str]:
     """(title, body) for an enclosure that is back inside its targets."""
     unit, lines = context["temp_unit"], []

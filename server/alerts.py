@@ -26,6 +26,10 @@ MAX_TEXT = 500
 # Bodies explain every problem in an enclosure. ntfy itself accepts 4096 bytes.
 MAX_BODY = 1500
 DEBOUNCE_SECONDS = 120
+# A problem already announced must be gone this long before its return is news,
+# so a reading hovering at its limit cannot ping over and over.
+PROBLEM_CLEAR_SECONDS = 1800
+MAX_PROBLEMS = 32
 RETRY_BASE_SECONDS = 60
 RETRY_MAX_SECONDS = 3600
 MAX_STATE_BYTES = 2_000_000
@@ -58,6 +62,15 @@ def _text(value: Any, fallback: str = "", limit: int = MAX_TEXT) -> str:
     return value[:limit] if isinstance(value, str) else fallback
 
 
+def _problems(value: Any) -> dict[str, str]:
+    """{stable key: short phrase} for everything wrong in an enclosure now."""
+    if not isinstance(value, dict):
+        return {}
+    valid = [(k, v) for k, v in value.items()
+             if isinstance(k, str) and 0 < len(k) <= 128 and isinstance(v, str)]
+    return {k: _text(v) for k, v in valid[:MAX_PROBLEMS]}
+
+
 def _observation(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
@@ -67,6 +80,10 @@ def _observation(value: Any) -> dict[str, Any] | None:
     return {
         "id": enclosure_id,
         "group": _group(value.get("status")),
+        "name": _text(value.get("name"), "Enclosure"),
+        "problems": _problems(value.get("problems")),
+        # Explained by a day/night change for now: a second problem waits.
+        "settling": {k for k in value.get("settling") or () if isinstance(k, str)},
         "alert": {
             "title": _text(value.get("alert_title"), "Bask alert"),
             "body": _text(value.get("alert_body"), "Enclosure needs attention", MAX_BODY),
@@ -82,8 +99,31 @@ def _observation(value: Any) -> dict[str, Any] | None:
     }
 
 
-def _new_entry(group: str, now: float) -> dict[str, Any]:
+def _track_problems(entry: dict[str, Any], current: dict[str, str], now: float) -> None:
+    """Keep one record per problem: when it began, whether it was announced, and
+    since when it has been gone. Steady problems leave the record untouched."""
+    known = entry.get("problems")
+    if not isinstance(known, dict):
+        # State from a Bask that did not track problems. Whatever is wrong now
+        # was covered by the alert already sent, so do not announce it again.
+        sent = entry.get("baseline") == "bad"
+        entry["problems"] = {k: {"since": now, "sent": sent, "gone": None} for k in current}
+        return
+    for key in current:
+        record = known.setdefault(key, {"since": now, "sent": False, "gone": None})
+        record["gone"] = None
+    for key in [k for k in known if k not in current]:
+        record = known[key]
+        if record["gone"] is None:
+            record["gone"] = now
+        if not record["sent"] or now - record["gone"] >= PROBLEM_CLEAR_SECONDS:
+            del known[key]
+
+
+def _new_entry(group: str, now: float, problems: Iterable[str] = ()) -> dict[str, Any]:
     return {
+        "problems": {k: {"since": now, "sent": True, "gone": None} for k in problems}
+        if group == "bad" else {},
         "baseline": group,
         "last_seen": group,
         "last_seen_since": now,
@@ -135,7 +175,7 @@ def observe(
     if not out.get("active"):
         out["active"] = True
         out["enclosures"] = {
-            enclosure_id: _new_entry(item["group"], now)
+            enclosure_id: _new_entry(item["group"], now, item["problems"])
             for enclosure_id, item in current.items()
         }
         return out
@@ -150,7 +190,7 @@ def observe(
         group = item["group"]
         entry = entries.get(enclosure_id)
         if not isinstance(entry, dict):
-            entries[enclosure_id] = _new_entry(group, now)
+            entries[enclosure_id] = _new_entry(group, now, item["problems"])
             continue
 
         pending = entry.get("pending") if isinstance(entry.get("pending"), dict) else None
@@ -164,6 +204,9 @@ def observe(
             # Baseline only advances after a successful delivery, so an unsent
             # warning that recovers produces no misleading recovery-only ping.
             entry["pending"] = None
+
+        if group == "bad":
+            _track_problems(entry, item["problems"], now)
 
         if entry.get("last_seen") != group:
             entry["last_seen"] = group
@@ -183,16 +226,24 @@ def observe(
         if group == "neutral":
             entry["baseline"] = "neutral"
             entry["pending"] = None
+            entry["problems"] = {}
             continue
+        message = item["alert"] if group == "bad" else item["recovery"]
         if group == baseline:
-            entry["pending"] = None
-            continue
+            # Already alerted. Only a problem not yet announced is news.
+            added = [phrase for key, phrase in item["problems"].items()
+                     if not entry["problems"][key]["sent"] and key not in item["settling"]
+                     and now - entry["problems"][key]["since"] >= debounce
+                     ] if group == "bad" else []
+            if not added:
+                entry["pending"] = None
+                continue
+            message = {**message, "title": _text(f"{item['name']}: now also {', '.join(added)}")}
         if baseline == "neutral" and group == "ok":
             entry["baseline"] = "ok"
             entry["pending"] = None
             continue
 
-        message = item["alert"] if group == "bad" else item["recovery"]
         if pending and pending.get("target") == group:
             # Preserve retry identity and timing while refreshing the text.
             for key in ("title", "body", "tags", "priority"):
@@ -200,6 +251,8 @@ def observe(
             entry["pending"] = pending
         else:
             entry["pending"] = _new_pending(out, enclosure_id, group, message, now)
+        # The body lists every current problem, so delivery announces them all.
+        entry["pending"]["problems"] = list(item["problems"]) if group == "bad" else []
 
     return out
 
@@ -225,6 +278,12 @@ def delivery_succeeded(state: dict[str, Any], event_id: str, *, now: float) -> d
         pending = entry.get("pending") if isinstance(entry, dict) else None
         if isinstance(pending, dict) and pending.get("id") == event_id:
             entry["baseline"] = pending.get("target", entry.get("baseline"))
+            if entry["baseline"] == "bad":
+                for key in pending.get("problems") or []:
+                    if key in (entry.get("problems") or {}):
+                        entry["problems"][key]["sent"] = True
+            else:
+                entry["problems"] = {}
             entry["pending"] = None
             out["last_success_at"] = now
             return out
@@ -272,6 +331,21 @@ def delivery_status(state: dict[str, Any], *, enabled: bool) -> dict[str, Any]:
     }
 
 
+def _loaded_problems(value: Any) -> dict[str, Any] | None:
+    """Validated problem records, or None when the file predates them."""
+    if not isinstance(value, dict):
+        return None
+
+    def stamp(v: Any) -> bool:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+    return {
+        key: {"since": rec["since"], "sent": rec.get("sent") is True,
+              "gone": rec["gone"] if stamp(rec.get("gone")) else None}
+        for key, rec in list(value.items())[:MAX_PROBLEMS * 2]
+        if 0 < len(key) <= 128 and isinstance(rec, dict) and stamp(rec.get("since"))
+    }
+
+
 def _normalise_loaded(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict) or raw.get("version") != STATE_VERSION:
         raise ValueError("unsupported alert state")
@@ -305,6 +379,7 @@ def _normalise_loaded(raw: Any) -> dict[str, Any]:
             continue
         entry = _new_entry(baseline, since)
         entry["last_seen"] = last_seen
+        entry["problems"] = _loaded_problems(source.get("problems"))
         pending = source.get("pending")
         if isinstance(pending, dict):
             event_id = pending.get("id")
@@ -334,6 +409,8 @@ def _normalise_loaded(raw: Any) -> dict[str, Any]:
                     "created_at": created,
                     "attempts": attempts,
                     "next_attempt_at": next_at,
+                    "problems": list(_problems(dict.fromkeys(
+                        (k for k in pending.get("problems") or [] if isinstance(k, str)), ""))),
                 }
         out["enclosures"][enclosure_id] = entry
     return out
