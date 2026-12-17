@@ -55,6 +55,7 @@ jobs:
           PYTHONPATH="$PWD:$PWD/scanner" python tests/test_keeper_api.py
           PYTHONPATH="$PWD:$PWD/scanner" python tests/test_alerts.py
           PYTHONPATH="$PWD:$PWD/scanner" python tests/test_alert_text.py
+          PYTHONPATH="$PWD:$PWD/scanner" python tests/test_alert_policy.py
           PYTHONPATH="$PWD:$PWD/scanner" python tests/test_response_security.py
           PYTHONPATH="$PWD:$PWD/scanner" python tests/test_config_concurrency.py
           PYTHONPATH="$PWD:$PWD/scanner" python tests/test_import_schema.py

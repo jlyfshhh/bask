@@ -34,6 +34,7 @@ MAX_OUT_OF_RANGE = 0.5
 # Below this many samples the window cannot say anything useful, so the latest
 # reading is used instead — a fresh install still alerts on its first night.
 MIN_SAMPLES = 20
+TREND_SECONDS = 1800
 
 
 class RangeWindow:
@@ -116,7 +117,11 @@ class RangeWindow:
                 break
             started = at
         span = now - samples[0][0] if samples else 0
+        # How far the reading has moved in about half an hour, so a lamp that is
+        # still warming up can be told from one that has stalled.
+        earlier = [v for at, v in samples if at <= now - TREND_SECONDS * 5 / 6]
         return {
+            "change_30m": latest - earlier[-1] if earlier else None,
             "direction": "low" if low is not None and judged < low else "high",
             "out_now": out_now,
             "out_seconds": now - started if out_now and started is not None else None,

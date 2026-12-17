@@ -224,6 +224,8 @@ def main() -> None:
     test_second_problem_in_an_alerting_enclosure()
     test_settling_delays_a_second_problem_but_never_drops_it()
     test_second_problem_retries_persists_and_upgrades_quietly()
+    test_cooldown_quiet_hours_and_urgent()
+    test_cooldown_survives_a_restart()
     test_debounce_flapping_and_retry()
     test_failed_warning_is_cancelled_when_enclosure_recovers()
     test_restart_recovery_disable_and_bounds()
@@ -251,9 +253,9 @@ def test_second_problem_in_an_alerting_enclosure() -> None:
         state, sent = seen(state, now, *keys)
         if sent:
             log.append((now, sent))
-    # A 5-minute gap is not news; returning after 40 minutes is.
+    # A 5-minute gap is not news, and neither is a return inside the cooldown.
     assert log == [(180, "Bask alert"), (720, "Spot: now also cold phrase"),
-                   (4920, "Spot: now also cold phrase"), (6120, "Bask")], log
+                   (6120, "Bask")], log
     assert state["enclosures"]["one"]["problems"] == {}
 
 
@@ -294,6 +296,87 @@ def test_second_problem_retries_persists_and_upgrades_quietly() -> None:
         store.observe(row("dry", "hot", "cold"), enabled=True, now=3240)
         assert store.next_due(now=3240) is None
         assert path.stat().st_mtime_ns == before, "a steady problem must not rewrite the file"
+
+
+def test_cooldown_quiet_hours_and_urgent() -> None:
+    def seen(state, now, keys, *, quiet=False, urgent=()):
+        row = {**item("one", "warning" if keys else "ok"), "name": "Spot",
+               "problems": {k: k for k in keys}, "urgent": list(urgent)}
+        state = observe(state, [row], enabled=True, now=now, quiet=quiet)
+        event = next_due(state, now=now)
+        if event:
+            state = delivery_succeeded(state, event["id"], now=now)
+        return state, event and event["kind"]
+
+    state, _ = seen(initial_state(), 0, [])
+    sent = []
+    for now in range(60, 600, 60):
+        state, kind = seen(state, now, ["warm:low"])
+        sent += [kind] if kind else []
+    for now in range(600, 1200, 60):
+        state, kind = seen(state, now, [])
+        sent += [kind] if kind else []
+    assert sent == ["alert", "recovery"], sent
+
+    # Back within six hours: held, and no recovery follows the unsent alert.
+    for now in range(1200, 3000, 60):
+        state, kind = seen(state, now, ["warm:low"])
+        assert kind is None
+    for now in range(3000, 3600, 60):
+        state, kind = seen(state, now, [])
+        assert kind is None
+
+    # Still true when the cooldown ends: it goes out then.
+    start = 6 * 3600 + 60
+    kinds = []
+    for now in range(start - 600, start + 300, 60):
+        state, kind = seen(state, now, ["warm:low"])
+        kinds += [(now, kind)] if kind else []
+    assert [k for _, k in kinds] == ["alert"] and kinds[0][0] >= start - 60, kinds
+
+    # Quiet hours hold a new, non-urgent problem in another enclosure...
+    quiet, _ = seen(initial_state(), 0, [])
+    for now in range(60, 1200, 60):
+        quiet, kind = seen(quiet, now, ["humidity:low"], quiet=True)
+        assert kind is None
+    # ...until they end, if it is still true.
+    quiet, kind = seen(quiet, 1260, ["humidity:low"])
+    assert kind == "alert"
+
+    # Urgent problems ignore both quiet hours and cooldowns.
+    urgent, _ = seen(initial_state(), 0, [])
+    for now in range(60, 300, 60):
+        urgent, _ = seen(urgent, now, ["warm:low"])
+    urgent, _ = seen(urgent, 300, [])
+    for now in range(360, 600, 60):
+        urgent, _ = seen(urgent, now, [])
+    got = []
+    for now in range(600, 900, 60):
+        urgent, kind = seen(urgent, now, ["warm:low"], quiet=True, urgent=["warm:low"])
+        got += [kind] if kind else []
+    assert got == ["alert"], got
+    # Once urgent has been sent, flapping around the limit stays quiet.
+    for now in range(900, 1200, 60):
+        urgent, kind = seen(urgent, now, [], quiet=True)
+    for now in range(1200, 1500, 60):
+        urgent, kind = seen(urgent, now, ["warm:low"], quiet=True, urgent=["warm:low"])
+        assert kind is None, (now, kind)
+
+
+def test_cooldown_survives_a_restart() -> None:
+    row = [{**item("one", "warning"), "name": "Spot", "problems": {"signal:AA": "no signal"}}]
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "alert-state.json"
+        store = AlertStateStore(path, clock=lambda: 0)
+        store.observe([{**row[0], "status": "ok", "problems": {}}], enabled=True, now=0)
+        for now in (60, 120, 180):
+            store.observe(row, enabled=True, now=now)
+        event = store.next_due(now=180)
+        store.succeeded(event["id"], now=180)
+        until = store.snapshot()["enclosures"]["one"]["cooldown"]["signal:AA"]
+        assert until == 180 + 12 * 3600
+        store = AlertStateStore(path, clock=lambda: 200)
+        assert store.snapshot()["enclosures"]["one"]["cooldown"]["signal:AA"] == until
 
 
 if __name__ == "__main__":

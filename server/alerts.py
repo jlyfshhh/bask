@@ -29,6 +29,11 @@ DEBOUNCE_SECONDS = 120
 # A problem already announced must be gone this long before its return is news,
 # so a reading hovering at its limit cannot ping over and over.
 PROBLEM_CLEAR_SECONDS = 1800
+# Once a problem has been announced, the same problem in the same enclosure is
+# not announced again for this long, even if it cleared and came back. A sensor
+# that keeps dropping out gets a longer pause: one ping says all there is to say.
+COOLDOWN_SECONDS = 6 * 3600
+SIGNAL_COOLDOWN_SECONDS = 12 * 3600
 MAX_PROBLEMS = 32
 RETRY_BASE_SECONDS = 60
 RETRY_MAX_SECONDS = 3600
@@ -84,6 +89,8 @@ def _observation(value: Any) -> dict[str, Any] | None:
         "problems": _problems(value.get("problems")),
         # Explained by a day/night change for now: a second problem waits.
         "settling": {k for k in value.get("settling") or () if isinstance(k, str)},
+        # Problems serious enough to override quiet hours and cooldowns.
+        "urgent": {k for k in value.get("urgent") or () if isinstance(k, str)},
         "alert": {
             "title": _text(value.get("alert_title"), "Bask alert"),
             "body": _text(value.get("alert_body"), "Enclosure needs attention", MAX_BODY),
@@ -128,7 +135,27 @@ def _new_entry(group: str, now: float, problems: Iterable[str] = ()) -> dict[str
         "last_seen": group,
         "last_seen_since": now,
         "pending": None,
+        "cooldown": {},
+        "escalated": {},
     }
+
+
+def _cooldown_seconds(key: str) -> int:
+    return SIGNAL_COOLDOWN_SECONDS if key.startswith("signal:") else COOLDOWN_SECONDS
+
+
+def _cooling(table: Any, key: str, now: float) -> bool:
+    until = table.get(key) if isinstance(table, dict) else None
+    return isinstance(until, (int, float)) and not isinstance(until, bool) and now < until
+
+
+def _may_announce(entry: dict[str, Any], key: str, item: dict[str, Any],
+                  *, quiet: bool, now: float) -> bool:
+    """Urgent problems ignore quiet hours, and a problem that turns urgent is
+    news even inside its cooldown. Each still goes out once per cooldown."""
+    if key in item["urgent"]:
+        return not _cooling(entry.get("escalated"), key, now)
+    return not quiet and not _cooling(entry.get("cooldown"), key, now)
 
 
 def _new_pending(
@@ -154,8 +181,13 @@ def _new_pending(
 def observe(
     state: dict[str, Any], observations: Iterable[dict[str, Any]], *,
     enabled: bool, now: float, debounce_seconds: int = DEBOUNCE_SECONDS,
+    quiet: bool = False,
 ) -> dict[str, Any]:
-    """Return state after observing one complete dashboard snapshot."""
+    """Return state after observing one complete dashboard snapshot.
+
+    ``quiet`` holds every non-urgent alert back; one still true when quiet
+    hours end is sent then. Recoveries are never held: they go out silently.
+    """
     out = copy.deepcopy(state)
     if not enabled:
         # Turning alerts off cancels every pending send. A later opt-in seeds a
@@ -234,6 +266,7 @@ def observe(
             added = [phrase for key, phrase in item["problems"].items()
                      if not entry["problems"][key]["sent"] and key not in item["settling"]
                      and now - entry["problems"][key]["since"] >= debounce
+                     and _may_announce(entry, key, item, quiet=quiet, now=now)
                      ] if group == "bad" else []
             if not added:
                 entry["pending"] = None
@@ -241,6 +274,14 @@ def observe(
             message = {**message, "title": _text(f"{item['name']}: now also {', '.join(added)}")}
         if baseline == "neutral" and group == "ok":
             entry["baseline"] = "ok"
+            entry["pending"] = None
+            continue
+        if group == "bad" and baseline != "bad" and not any(
+                _may_announce(entry, key, item, quiet=quiet, now=now)
+                for key in item["problems"] or ("",)):
+            # Nothing here may be announced yet. Stay where we are, so it goes
+            # out once the cooldown or quiet hours end if it is still true, and
+            # a recovery never follows an alert that was not sent.
             entry["pending"] = None
             continue
 
@@ -253,6 +294,7 @@ def observe(
             entry["pending"] = _new_pending(out, enclosure_id, group, message, now)
         # The body lists every current problem, so delivery announces them all.
         entry["pending"]["problems"] = list(item["problems"]) if group == "bad" else []
+        entry["pending"]["urgent"] = sorted(item["urgent"]) if group == "bad" else []
 
     return out
 
@@ -279,7 +321,13 @@ def delivery_succeeded(state: dict[str, Any], event_id: str, *, now: float) -> d
         if isinstance(pending, dict) and pending.get("id") == event_id:
             entry["baseline"] = pending.get("target", entry.get("baseline"))
             if entry["baseline"] == "bad":
+                cooldown = entry.setdefault("cooldown", {})
+                escalated = entry.setdefault("escalated", {})
+                urgent = set(pending.get("urgent") or [])
                 for key in pending.get("problems") or []:
+                    cooldown[key] = now + _cooldown_seconds(key)
+                    if key in urgent:
+                        escalated[key] = cooldown[key]
                     if key in (entry.get("problems") or {}):
                         entry["problems"][key]["sent"] = True
             else:
@@ -380,6 +428,13 @@ def _normalise_loaded(raw: Any) -> dict[str, Any]:
         entry = _new_entry(baseline, since)
         entry["last_seen"] = last_seen
         entry["problems"] = _loaded_problems(source.get("problems"))
+        for table in ("cooldown", "escalated"):
+            loaded = source.get(table)
+            if isinstance(loaded, dict):
+                entry[table] = {
+                    k: v for k, v in list(loaded.items())[:MAX_PROBLEMS * 2]
+                    if isinstance(k, str) and 0 < len(k) <= 128
+                    and isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0}
         pending = source.get("pending")
         if isinstance(pending, dict):
             event_id = pending.get("id")
@@ -411,6 +466,8 @@ def _normalise_loaded(raw: Any) -> dict[str, Any]:
                     "next_attempt_at": next_at,
                     "problems": list(_problems(dict.fromkeys(
                         (k for k in pending.get("problems") or [] if isinstance(k, str)), ""))),
+                    "urgent": list(_problems(dict.fromkeys(
+                        (k for k in pending.get("urgent") or [] if isinstance(k, str)), ""))),
                 }
         out["enclosures"][enclosure_id] = entry
     return out
@@ -478,12 +535,12 @@ class AlertStateStore:
 
     def observe(
         self, observations: Iterable[dict[str, Any]], *, enabled: bool,
-        now: float, debounce_seconds: int = DEBOUNCE_SECONDS,
+        now: float, debounce_seconds: int = DEBOUNCE_SECONDS, quiet: bool = False,
     ) -> None:
         with self._lock:
             self._replace(observe(
                 self._state, observations, enabled=enabled, now=now,
-                debounce_seconds=debounce_seconds,
+                debounce_seconds=debounce_seconds, quiet=quiet,
             ))
 
     def next_due(self, *, now: float) -> dict[str, Any] | None:
