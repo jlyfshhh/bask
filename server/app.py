@@ -35,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "scanner"))
 import db  # noqa: E402
 from server import keeper
 from server import alert_text
+from server import alert_policy
 from server.alerts import AlertStateStore
 from server.cielo import CieloMonitor
 from server.fan import FanBridge, FanQueueFull, FanUnavailable
@@ -1064,11 +1065,11 @@ def analyze_enclosure(enc_cfg, readings_by_mac, sensor_defs, unit, stale_cutoff,
     targets: dict[str, tuple] = {}
 
     def note_issue(metric, window, sensor, value, judged, low, high, to_window):
-        issues.append({
-            "metric": metric, "value": value, "low": low, "high": high,
-            **window.describe((sensor.get("mac") or "").upper(), judged,
-                              to_window(low), to_window(high), time.time()),
-        })
+        described = window.describe((sensor.get("mac") or "").upper(), judged,
+                                    to_window(low), to_window(high), time.time())
+        if described.get("change_30m") is not None and metric != "humidity" and unit == "F":
+            described["change_30m"] *= 1.8  # the window holds Celsius
+        issues.append({"metric": metric, "value": value, "low": low, "high": high, **described})
 
     if sp:
         wt_lo, wt_hi, ct_lo, ct_hi, hm_lo, hm_hi = species_ranges(sp, is_day)
@@ -2308,7 +2309,7 @@ def _period_seconds(settings: dict, now: float | None = None) -> int | None:
     """Seconds since the day or night targets took over, to 5 minutes; None if long ago."""
     moment = datetime.datetime.fromtimestamp(now or time.time()).astimezone()
     current = is_daytime(settings, moment)
-    for minutes in range(5, alert_text.SETTLING_SECONDS // 60 + 5, 5):
+    for minutes in range(5, alert_policy.RAMP_SECONDS // 60 + 5, 5):
         if is_daytime(settings, moment - datetime.timedelta(minutes=minutes)) != current:
             return minutes * 60
     return None
@@ -2333,7 +2334,10 @@ def _alert_context(cfg: dict, dashboard: dict) -> dict:
 def _alert_observations(enclosures: list[dict], context: dict) -> list[dict]:
     """Project dashboard data down to the durable delivery state machine."""
     out = []
-    for e in enclosures:
+    for full in enclosures:
+        # Only problems worth a phone ping reach the state machine; the
+        # dashboard row itself is untouched and still shows everything.
+        e, urgent = alert_policy.actionable(full, context)
         title, body = alert_text.alert(e, context)
         recovery_title, recovery_body = alert_text.recovery(e, context)
         out.append({
@@ -2342,6 +2346,7 @@ def _alert_observations(enclosures: list[dict], context: dict) -> list[dict]:
             "status": e["status"],
             "problems": alert_text.problems(e),
             "settling": alert_text.settling(e, context),
+            "urgent": sorted(urgent),
             "alert_title": title,
             "alert_body": body,
             "alert_tags": "warning",
@@ -2349,7 +2354,8 @@ def _alert_observations(enclosures: list[dict], context: dict) -> list[dict]:
             "recovery_title": recovery_title,
             "recovery_body": recovery_body,
             "recovery_tags": "white_check_mark",
-            "recovery_priority": "",
+            # Good news needs no sound: delivered quietly, still in the list.
+            "recovery_priority": "low",
         })
     return out
 
@@ -2375,6 +2381,7 @@ async def _notify_loop():
                 observations,
                 enabled=enabled,
                 now=now,
+                quiet=alert_policy.is_quiet(datetime.datetime.fromtimestamp(now).astimezone()),
             )
 
             if enabled:
